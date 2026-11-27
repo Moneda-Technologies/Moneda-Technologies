@@ -72,9 +72,26 @@ GPS_REVERSE_GEOCODER_URL=
 
 Scheme forwarding is accepted only from allowlisted peers and for http/https.
 Restrict direct access to the Flask upstream. See [VPS IP tracking](device-login-ip.md)
-for the Superadmin diagnostic procedure. The public production URL responds
-with Ubuntu Nginx; the internal hop count and actual forwarded headers remain
-unverified. No production environment, proxy config or service was changed.
+for the Superadmin diagnostic procedure.
+
+On 2026-11-27 the VPS was inspected through SSH. Host Nginx terminates TLS and
+overwrites `X-Forwarded-Proto` with `$scheme`, then proxies to `127.0.0.1:3005`.
+Docker Nginx preserves this single protocol value. A marked HTTPS config request
+was observed arriving at Flask from `172.16.5.5` with the value `https`.
+The production rejection was `request_scheme_not_https`: Secure cookies were
+already enabled, but `TRUSTED_PROXY_IPS` was empty and protocol hops were zero.
+The measured protocol trust configuration is the frontend container's exact IP
+and `TRUSTED_PROXY_PROTO_HOPS=1`. The protocol count is one even though two
+Nginx processes are involved, because the inner hop preserves one value.
+
+Both published Docker ports bind to loopback so external callers cannot submit
+a forged protocol directly to Docker Nginx or Flask. Preserve that restriction
+when enabling protocol trust. Docker can assign a different container address
+after recreation: inspect the frontend's address after every deployment, compare
+it with the configured exact peer, and update/recreate the backend if necessary.
+Do not widen the allowlist to all Docker networks to avoid this check. Protocol
+trust does not require enabling IP forwarding trust; its separately measured
+`TRUSTED_PROXY_HOPS` setting may remain zero.
 
 ## Address enrichment
 

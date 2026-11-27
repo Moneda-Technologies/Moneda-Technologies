@@ -29,7 +29,7 @@ services:
       DEMO_MODE: "false"
       RATELIMIT_STORAGE_URI: redis://redis:6379/0
     ports:
-      - "5005:5005"
+      - "127.0.0.1:5005:5005"
     depends_on:
       mongo:
         condition: service_healthy
@@ -45,7 +45,7 @@ services:
       dockerfile: docker/frontend.Dockerfile
     restart: unless-stopped
     ports:
-      - "3005:80"
+      - "127.0.0.1:3005:80"
     depends_on:
       - backend
 
