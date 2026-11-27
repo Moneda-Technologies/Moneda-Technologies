@@ -4,6 +4,7 @@ import { authPageShell } from "../components/auth-layout";
 import { refreshIcons } from "../components/icons";
 import { enhancePasswordFields } from "../components/password";
 import { toast } from "../components/toast";
+import { collectLoginLocation, locationConsentSection } from "../auth/login-location";
 
 type AuthMethod = "password" | "otp";
 
@@ -70,6 +71,24 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
   const passwordForm = root.querySelector<HTMLFormElement>("#password-form")!;
   const otpStartForm = root.querySelector<HTMLFormElement>("#otp-start-form")!;
   const otpForm = root.querySelector<HTMLFormElement>("#otp-form")!;
+  const locationConsent = locationConsentSection();
+  const placeLocationConsent = (form: HTMLFormElement) => {
+    form.querySelector('button[type="submit"]')!.before(locationConsent);
+  };
+  placeLocationConsent(passwordForm);
+  const consentCheckbox = locationConsent.querySelector<HTMLInputElement>("[data-location-consent]")!;
+  let loginInFlight = false;
+  const syncConsent = () => root.querySelectorAll<HTMLButtonElement>('#password-form button[type="submit"], #otp-form button[type="submit"], #demo-login')
+    .forEach((button) => { button.disabled = loginInFlight || !consentCheckbox.checked; });
+  consentCheckbox.addEventListener("change", syncConsent);
+  syncConsent();
+  const loginEvidence = async () => {
+    try { return await collectLoginLocation(locationConsent); }
+    catch (error) {
+      locationConsent.querySelector<HTMLElement>("[data-location-status]")!.textContent = error instanceof Error ? error.message : "Location is required.";
+      throw error;
+    }
+  };
   const otpDestination = root.querySelector<HTMLElement>("#otp-destination")!;
   const resendButton = root.querySelector<HTMLButtonElement>("#resend-login-otp")!;
   const resendStatus = root.querySelector<HTMLElement>("#otp-resend-status")!;
@@ -120,6 +139,7 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
     passwordForm.classList.toggle("hidden", method !== "password");
     otpStartForm.classList.toggle("hidden", method !== "otp" || Boolean(otpEmail));
     otpForm.classList.toggle("hidden", method !== "otp" || !otpEmail);
+    placeLocationConsent(method === "password" ? passwordForm : otpEmail ? otpForm : otpStartForm);
   };
 
   const showOtpChallenge = (email: string) => {
@@ -144,6 +164,7 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
 
   passwordForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (loginInFlight) return;
     const values = new FormData(passwordForm);
     const identifier = String(values.get("identifier") ?? "").trim();
     const password = String(values.get("password") ?? "");
@@ -152,17 +173,20 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
       return;
     }
     const button = passwordForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    loginInFlight = true;
+    syncConsent();
     button.disabled = true;
     button.textContent = "Signing in...";
     try {
       // Password authentication is complete when the backend accepts these
       // credentials. It must not be converted into an OTP challenge.
-      await authApi.login(identifier, password);
+      await authApi.login(identifier, password, await loginEvidence());
       await onAuthenticated();
     } catch (error) {
       toast(authError(error, "Sign in failed"), "error");
     } finally {
-      button.disabled = false;
+      loginInFlight = false;
+      syncConsent();
       setButtonContent(button, "Sign in", "arrow-right");
     }
   });
@@ -212,22 +236,27 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
 
   otpForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (loginInFlight) return;
     const code = String(new FormData(otpForm).get("code") ?? "");
     if (!/^\d{6}$/.test(code)) {
       toast("Enter the six-digit verification code.", "error");
       return;
     }
     const button = otpForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    loginInFlight = true;
+    syncConsent();
     button.disabled = true;
     button.textContent = "Verifying...";
     try {
-      await authApi.verifyOtp(otpEmail, code, "login");
+      await authApi.verifyOtp(otpEmail, code, "login", await loginEvidence());
       clearResendTimer();
       await onAuthenticated();
     } catch (error) {
       toast(authError(error, "Code could not be verified"), "error");
-      button.disabled = false;
       setButtonContent(button, "Verify & sign in", "arrow-right");
+    } finally {
+      loginInFlight = false;
+      syncConsent();
     }
   });
 
@@ -244,16 +273,21 @@ export function loginPage(demoMode: boolean, onAuthenticated: () => Promise<void
   });
 
   root.querySelector("#demo-login")?.addEventListener("click", async (event) => {
+    if (loginInFlight) return;
+    loginInFlight = true;
+    syncConsent();
     const button = event.currentTarget as HTMLButtonElement;
     button.disabled = true;
     button.textContent = "Preparing demo...";
     try {
-      await authApi.demo();
+      await authApi.demo(await loginEvidence());
       await onAuthenticated();
     } catch (error) {
       toast(error instanceof Error ? error.message : "Demo is unavailable", "error");
-      button.disabled = false;
       setButtonContent(button, "Enter demo workspace", "sparkles");
+    } finally {
+      loginInFlight = false;
+      syncConsent();
     }
   });
 

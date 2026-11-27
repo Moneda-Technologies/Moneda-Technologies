@@ -992,6 +992,15 @@ def admin_user_profile_photo_file(user_id: str):
     return response
 
 
+@bp.get("/admin/device-ip-diagnostics")
+@superadmin_required
+def device_ip_diagnostics():
+    from app.middleware.client_ip import proxy_diagnostics
+    response, status = success(proxy_diagnostics())
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
 @bp.get("/admin/users/<user_id>/devices")
 @permission_required("users.view")
 def list_user_devices(user_id: str):
@@ -1076,6 +1085,9 @@ def _change_device_status(user_id: str, device_id: str, target: str, *, reason: 
     updated = store.update_one("devices", {"_id": device["_id"], "user_id": user_id, "device_status": {"$in": list(expected_statuses or {previous_status})}}, changes)
     if not updated:
         return failure("This device status has already changed.", status=409, error="decision_already_completed")
+    if target in {APPROVED, DENIED} and device.get("latest_login_event_id"):
+        store.update_one("login_events", {"_id": device["latest_login_event_id"], "user_id": user_id},
+                         {"approval_result": target, "approval_decided_at": now})
     audit(event, "device", str(device["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "reason": reason or None, "previous_status": previous_status, "new_status": resulting_status})
     if target in {DENIED, REVOKED}:
         audit("DEVICE_SESSION_TERMINATED", "device", str(device["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "reason": reason or None})

@@ -1,18 +1,19 @@
 import { api, apiEndpoint, jsonBody, patchBody } from "./client";
 import type { AddressRecord, CartItem, CatalogOption, Category, Currency, Customer, DashboardData, PageResult, PriceHistoryEntry, PriceListDefinition, PricingResource, Product, Quotation, SessionPayload } from "../types/domain";
 import type { CountryMeta } from "../config/customer-metadata";
+import type { LoginLocationReport } from "../auth/login-location";
 
 export const authApi = {
   me: () => api<SessionPayload>("/me"),
   bootstrapSession: () => api<SessionPayload>("/me", {}, { on401: "anonymous" }),
   deviceAccess: () => api<NonNullable<SessionPayload["device_access"]>>("/me/device-access"),
-  login: (identifier: string, password: string) => api<{ next_step: string; otp_required?: boolean; otp_email?: string; device_status?: string; application_access?: boolean }>("/auth/login", jsonBody({ identifier, password })),
-  demo: () => api<{ next_step: string }>("/auth/demo", jsonBody({})),
+  login: (identifier: string, password: string, report: LoginLocationReport) => api<{ next_step: string; otp_required?: boolean; otp_email?: string; device_status?: string; application_access?: boolean }>("/auth/login", jsonBody({ identifier, password, ...report })),
+  demo: (report: LoginLocationReport) => api<{ next_step: string }>("/auth/demo", jsonBody(report)),
   requestOtp: (email: string, purpose: "login" | "signup" | "reset" = "login") => api<{ next_step?: string } | null>("/auth/request-otp", jsonBody({ email, purpose })),
-  verifyOtp: (email: string, code: string, purpose: "login" | "signup" | "reset" = "login") => api<{ next_step: string; device_status?: string; application_access?: boolean }>("/auth/verify-otp", jsonBody({ email, code, purpose })),
+  verifyOtp: (email: string, code: string, purpose: "login" | "signup" | "reset" = "login", report?: LoginLocationReport) => api<{ next_step: string; device_status?: string; application_access?: boolean }>("/auth/verify-otp", jsonBody({ email, code, purpose, ...report })),
   signupStart: (value: { name: string; username: string; email: string; previous_pending_signup_id?: string }) => api<{ pending_signup_id: string; masked_email: string; otp_sent: boolean }>("/auth/signup/start", jsonBody(value)),
   signupVerifyEmail: (pending_signup_id: string, otp: string) => api<{ pending_signup_id: string; email_verified: boolean }>("/auth/signup/verify-email", jsonBody({ pending_signup_id, otp })),
-  signupComplete: (value: { pending_signup_id: string; password: string; confirm_password: string }) => api<{ next_step: string; selection_context?: string; authenticated: boolean; user_id: string }>("/auth/signup/complete", jsonBody(value)),
+  signupComplete: (value: { pending_signup_id: string; password: string; confirm_password: string } & LoginLocationReport) => api<{ next_step: string; selection_context?: string; authenticated: boolean; user_id: string }>("/auth/signup/complete", jsonBody(value)),
   register: (value: { name: string; phone: string; password: string }) => api<{ next_step: string }>("/auth/register", jsonBody(value)),
   resetPassword: (password: string) => api<null>("/auth/reset-password", jsonBody({ password })),
   changePassword: (current_password: string, new_password: string) => api<null>("/auth/change-password", jsonBody({ current_password, new_password })),
@@ -243,8 +244,8 @@ export const adminApi = {
     scopes: string[]; connected_at?: string; updated_at?: string;
     email_senders: Array<{ purpose: "otp" | "quotation" | "order" | "general"; from_name: string; address: string; available: boolean | null }>;
     customer_recipient_policy: { cc: Array<{ address: string; enabled: boolean }>; bcc: Array<{ address: string; enabled: boolean }> };
-    sender_validation_error?: { code: string; stage: string; diagnostic_id: string } | null;
-    last_error?: { code: string; stage: string; diagnostic_id: string } | null;
+    sender_validation_error?: { code: string; stage: string; diagnostic_id: string; http_status?: number | null; zoho_error_code?: string | null } | null;
+    last_error?: { code: string; stage: string; diagnostic_id: string; http_status?: number | null; zoho_error_code?: string | null } | null;
   }>("/integrations/zoho/status"),
   zohoTest: (to: string) => api<{ sent: boolean; diagnostic_id?: string; stage?: string; checks: Array<{ stage: string; result: string; source?: string }> }>("/integrations/zoho/test", jsonBody({ to })),
   zohoDisconnect: () => api<{ connected: boolean; revoked: boolean; diagnostic_id: string }>("/integrations/zoho/disconnect", jsonBody({})),

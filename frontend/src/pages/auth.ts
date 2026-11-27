@@ -1,4 +1,5 @@
 import { authApi } from "../api";
+import { collectLoginLocation, locationConsentSection } from "../auth/login-location";
 import { ApiError } from "../api/client";
 import { authPageShell } from "../components/auth-layout";
 import { refreshIcons } from "../components/icons";
@@ -56,6 +57,13 @@ export function signupPage(allowedDomains = ["monedatechnologies.com", "chemo.in
   usernameInput.addEventListener("input", validateUsername);
   const otpForm = root.querySelector<HTMLFormElement>("#signup-otp")!;
   const passwordForm = root.querySelector<HTMLFormElement>("#signup-password")!;
+  const locationConsent = locationConsentSection();
+  const signupSubmit = passwordForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  signupSubmit.before(locationConsent);
+  signupSubmit.disabled = true;
+  locationConsent.querySelector<HTMLInputElement>("[data-location-consent]")!.addEventListener("change", (event) => {
+    signupSubmit.disabled = !(event.target as HTMLInputElement).checked;
+  });
   const success = root.querySelector<HTMLElement>("#signup-success")!;
   const maskedEmail = root.querySelector<HTMLElement>("#signup-masked-email")!;
   const emailInput = detailsForm.querySelector<HTMLInputElement>('input[name="email"]')!;
@@ -142,6 +150,7 @@ export function signupPage(allowedDomains = ["monedatechnologies.com", "chemo.in
       // This is the canonical completion contract. Keep the snake_case names
       // aligned with SignupComplete on the Flask route.
       await authApi.signupComplete({
+        ...await collectLoginLocation(locationConsent),
         pending_signup_id: pendingSignupId,
         password,
         confirm_password: confirmPassword,
@@ -150,7 +159,7 @@ export function signupPage(allowedDomains = ["monedatechnologies.com", "chemo.in
       else window.dispatchEvent(new CustomEvent("moneda:navigate", { detail: "/dashboard" }));
     } catch (error) {
       toast(authError(error, "Account could not be created"), "error");
-      if (submit) submit.disabled = false;
+      if (submit) submit.disabled = !locationConsent.querySelector<HTMLInputElement>("[data-location-consent]")!.checked;
     }
   });
   return root;

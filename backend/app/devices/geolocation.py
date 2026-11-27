@@ -1,36 +1,25 @@
 """Server-side public-IP and approximate location helpers for trusted devices."""
 from __future__ import annotations
 
-import ipaddress
 import threading
 import time
 from typing import Any
 
-from flask import current_app, request
+from flask import current_app
+from app.middleware.client_ip import get_client_ip, normalize_public_ip
 
 
-_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 _LOCK = threading.RLock()
 
 
 def client_ip() -> str | None:
-    """Return the client IP, honoring forwarding headers only from trusted proxies."""
-    direct = str(request.remote_addr or "").strip()
-    trusted = [part.strip() for part in str(current_app.config.get("TRUSTED_PROXY_IPS", "")).split(",") if part.strip()]
-    if direct and direct in trusted:
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        candidates = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if candidates:
-            return candidates[0]
-    return direct or None
+    """Compatibility alias for the central normalized request address."""
+    return get_client_ip()
 
 
 def public_ip(value: str | None) -> str | None:
-    try:
-        parsed = ipaddress.ip_address(str(value or ""))
-        return str(parsed) if parsed.is_global else None
-    except ValueError:
-        return None
+    return normalize_public_ip(value)
 
 
 def _empty(source: str = "unavailable") -> dict[str, Any]:
@@ -76,21 +65,22 @@ def _lookup_uncached(ip: str) -> dict[str, Any]:
 def resolve(ip: str | None) -> dict[str, Any]:
     if not ip:
         return _empty()
-    try:
-        parsed = ipaddress.ip_address(ip)
-        if parsed.is_private or parsed.is_loopback or parsed.is_reserved:
-            return _empty("local_network")
-    except ValueError:
-        return _empty("invalid_ip")
+    ip = public_ip(ip)
+    if not ip:
+        return _empty("local_network")
     ttl = max(0, int(current_app.config.get("IP_GEO_CACHE_SECONDS", 86400)))
     now = time.time()
+    cache_key = (str(current_app.config.get("IP_GEO_PROVIDER", "none")),
+                 str(current_app.config.get("IP_GEO_DATABASE_PATH", "")), ip)
     with _LOCK:
-        cached = _CACHE.get(ip)
+        cached = _CACHE.get(cache_key)
         if cached and ttl > 0 and now - cached[0] < ttl:
             return dict(cached[1])
     result = _lookup_uncached(ip)
+    result["approximate"] = True
+    result["label"] = ", ".join(str(result[key]) for key in ("city", "state", "country") if result.get(key)) or "Location unavailable"
     with _LOCK:
-        _CACHE[ip] = (now, dict(result))
+        _CACHE[cache_key] = (now, dict(result))
         if len(_CACHE) > 2048:
             _CACHE.pop(next(iter(_CACHE)))
     return result

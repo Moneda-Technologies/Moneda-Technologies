@@ -213,6 +213,18 @@ def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
                         return False
                 except TypeError:
                     return False
+            if "$gt" in expected:
+                try:
+                    if actual is None or actual <= expected["$gt"]:
+                        return False
+                except TypeError:
+                    return False
+            if "$lt" in expected:
+                try:
+                    if actual is None or actual >= expected["$lt"]:
+                        return False
+                except TypeError:
+                    return False
         elif isinstance(actual, list):
             if expected not in actual:
                 return False
@@ -510,6 +522,12 @@ class MongoStore:
         self._create_index("login_approvals", "expires_at", expireAfterSeconds=0)
         self._create_index("login_approvals", "token_hash", unique=True)
         self._create_index("login_approvals", [("user_id", ASCENDING), ("status", ASCENDING)])
+        self._create_index("login_events", "expires_at", expireAfterSeconds=0)
+        self._create_index("login_events", [("user_id", ASCENDING), ("location_timestamp", ASCENDING)], unique=True)
+        self._create_index("login_events", [("device_id", ASCENDING), ("login_timestamp", DESCENDING)])
+        self._create_index("location_geocode_cache", "expires_at", expireAfterSeconds=0)
+        self._create_index("security_email_outbox", "expires_at", expireAfterSeconds=0)
+        self._create_index("security_email_outbox", [("state", ASCENDING), ("next_attempt_at", ASCENDING)])
         # A quotation can produce exactly one Order Confirmation.  The old
         # non-unique lookup index left concurrent workers able to insert two
         # orders before either request observed the other.  Upgrade that

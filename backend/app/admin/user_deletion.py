@@ -20,7 +20,7 @@ def delete_user(store, user_id, actor_id):
         update("users", {"_id": actor_id}, {"last_user_deletion_at": utcnow()})
         for device in rows("devices", {"user_id": user_id}):
             remove("notifications", {"device_id": device["_id"]})
-        for collection in ("devices", "login_approvals", "notifications", "incentive_configurations", "oauth_states", "carts", "cart_items"):
+        for collection in ("devices", "login_approvals", "login_events", "security_email_outbox", "notifications", "incentive_configurations", "oauth_states", "carts", "cart_items"):
             remove(collection, {"user_id": user_id})
         remove("incentive_configurations", {"recipient_user_id": user_id})
         remove("otp_challenges", {"email": target.get("email")})

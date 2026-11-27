@@ -20,16 +20,25 @@ from app.auth.policy import (
     is_valid_signup_password,
     normalize_signup_email,
 )
-from app.auth.service import OtpError, verify_password
+from app.auth.service import OtpError, verify_password, find_user_by_email
+from app.auth.diagnostics import auth_stage
 from app.communication.email import EmailDeliveryError, email_diagnostic_id
 from app.extensions import limiter
 from app.middleware.access import current_user, login_required
 from app.devices.service import establish_device_session, notify_login_attempt, _device_from_request
 from app.services.audit import audit
+from app.auth.login_location import LoginLocationError, validate_login_location, log_location_receipt
+from app.middleware.client_ip import get_client_ip
 from app.repositories.store import ensure_utc, utcnow
 
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+
+@bp.errorhandler(LoginLocationError)
+def login_location_rejected(exc):
+    auth_stage("location_validation", location_valid=False, session_established=False)
+    return failure(str(exc), status=422, error="login_location_required")
 
 # Email OTP is a recovery/login path reserved for the Superadmin account. Keep
 # this wording shared by the request and verification guards so the browser
@@ -59,6 +68,8 @@ def _email_error_message(exc: EmailDeliveryError) -> str:
 
 def _establish_session(user: dict[str, object], *, method: str, event: str = "session_created") -> dict[str, object]:
     """Create the one authoritative persistent Flask session for a user."""
+    if not getattr(g, "login_location", None):
+        validate_login_location(str(user["_id"]))
     prior_device = _device_from_request(user)
     prior_status = str((prior_device or {}).get("device_status") or "")
     session.clear()
@@ -66,15 +77,21 @@ def _establish_session(user: dict[str, object], *, method: str, event: str = "se
     session["role_id"] = user["role_id"]
     session.permanent = True
     g.auth_session_event = event
-    current_app.logger.info(
-        "session_created user_id=%s method=%s lifetime_days=%s",
-        user["_id"], method, current_app.config.get("AUTH_SESSION_LIFETIME_DAYS", 30),
-    )
     if event != "session_created":
         current_app.logger.info("%s user_id=%s method=%s", event, user["_id"], method)
     if str(user.get("role_id") or "") == "superadmin":
         audit("superadmin_login", "user", str(user.get("_id")), {"method": method})
-    device = establish_device_session(user)
+    try:
+        device = establish_device_session(user)
+    except Exception:
+        # A failed device/event write must never leave an authenticated
+        # privileged session behind after an incomplete login.
+        session.clear()
+        auth_stage("session_creation", session_established=False)
+        raise
+    auth_stage("device_policy", device_approval_required=device.get("device_status") != "approved")
+    auth_stage("session_creation", session_established=True, application_access=device.get("application_access") is True)
+    current_app.logger.info("session_created method=%s lifetime_days=%s", method, current_app.config.get("AUTH_SESSION_LIFETIME_DAYS", 30))
     # This is called only after password/OTP authentication succeeds. The
     # device status is captured before denied/revoked credentials are rotated,
     # so Superadmins receive an accurate security event for that attempt. Pass
@@ -168,12 +185,14 @@ def password_login():
     try:
         raw = request.get_json(silent=True)
         raw = raw if isinstance(raw, dict) else {}
+        log_location_receipt(raw)
         # Accept the explicit API name as well as common form names so older
         # clients can migrate without changing the authentication contract.
         identifier = raw.get("identifier") or raw.get("username") or raw.get("user_id") or raw.get("id")
         payload = PasswordLogin.model_validate({"identifier": identifier, "password": raw.get("password")})
         user = verify_password(current_app.extensions["store"], payload.identifier, payload.password)
         if not user:
+            auth_stage("password_login_rejected", session_established=False)
             current_app.logger.info("auth session established authenticated=%s method=%s", False, "password")
             audit("auth.login_failed", "user", metadata={"method": "password"})
             return failure("Invalid username or password", status=401)
@@ -232,7 +251,7 @@ def request_otp():
             if not target:
                 return success({"next_step": "contact_superadmin"}, message="Please contact your Superadmin to update your password.")
             if str(target.get("role_id") or "") != "superadmin":
-                actor_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",", 1)[0].strip()
+                actor_ip = get_client_ip() or "Unavailable"
                 requested_at = utcnow()
                 target_id = str(target.get("_id") or "unknown")
                 target_name = str(target.get("name") or "A user")
@@ -279,7 +298,10 @@ def request_otp():
         if payload.purpose == "login":
             store = current_app.extensions["store"]
             normalized_email = str(payload.email).strip().lower()
-            target = store.find_one("users", {"email": normalized_email, "active": {"$ne": False}})
+            target = find_user_by_email(store, normalized_email)
+            target = target if target and target.get("active") is True else None
+            auth_stage("otp_request", lookup_succeeded=bool(target), account_active=bool(target),
+                       otp_required=True, otp_verified=False, session_established=False)
             if target and str(target.get("role_id") or "") != "superadmin":
                 # This guard intentionally runs before OtpService.request so
                 # no challenge, email, or pending-login session is created.
@@ -488,6 +510,7 @@ def signup_complete():
         current_app.logger.info("signup_complete stage=duplicate_user_check result=FAIL request_id=%s error_code=ACCOUNT_EXISTS", request_id)
         return failure("Username or email is already in use.", status=409, error="account_exists", error_code="ACCOUNT_EXISTS", stage="duplicate_user_check", request_id=request_id)
     current_app.logger.info("signup_complete stage=duplicate_user_check result=PASS request_id=%s", request_id)
+    validate_login_location(f"signup:{pending['_id']}")
     document = {
         "email": pending["email"], "name": pending["name"], "username": pending["username"],
         "username_normalized": pending["username_normalized"], "password_hash": generate_password_hash(payload.password),
@@ -537,7 +560,8 @@ def verify_otp():
         if payload.purpose == "login":
             store = current_app.extensions["store"]
             normalized_email = str(payload.email).strip().lower()
-            target = store.find_one("users", {"email": normalized_email, "active": {"$ne": False}})
+            target = find_user_by_email(store, normalized_email)
+            target = target if target and target.get("active") is True else None
             if target and str(target.get("role_id") or "") != "superadmin":
                 # Re-check eligibility immediately before OTP verification as
                 # a defense against a forged/replayed pending-login session.
@@ -567,7 +591,7 @@ def verify_otp():
             audit("auth.password_reset.blocked", "user", str((user or {}).get("_id") or "unknown"), {"reason": "superadmin_required"})
             return failure("Please contact your Superadmin to update your password.", status=403, error="superadmin_password_reset_required")
         if payload.purpose == "login":
-            if not user or not user.get("active", False):
+            if not user or user.get("active") is not True:
                 return failure("Account is unavailable", status=403)
             if (str(session.get("pending_login_user_id") or session.get("pending_superadmin_login_user_id") or "") != str(user.get("_id") or "")
                     or str(session.get("pending_login_email") or session.get("pending_superadmin_login_email") or "").strip().lower() != str(user.get("email") or "").strip().lower()):
@@ -584,6 +608,7 @@ def verify_otp():
     except ValidationError as exc:
         return failure("Validation failed", exc.errors(include_url=False), 422)
     except OtpError as exc:
+        auth_stage("otp_verification", otp_verified=False, session_established=False)
         return failure(str(exc), status=400)
 
 

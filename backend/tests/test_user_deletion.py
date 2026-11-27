@@ -8,7 +8,7 @@ def populated():
     store = MemoryStore()
     store.insert_one("users", {"_id": "actor", "role_id": "superadmin", "active": True})
     store.insert_one("users", {"_id": "target", "role_id": "user", "email": "target@example.test"})
-    for collection in ("devices", "login_approvals", "notifications", "incentive_configurations"):
+    for collection in ("devices", "login_approvals", "security_email_outbox", "notifications", "incentive_configurations"):
         store.insert_one(collection, {"user_id": "target"})
     store.insert_one("orders", {"_id": "order", "created_by_user_id": "target"})
     return store
@@ -21,7 +21,7 @@ def test_permanent_delete_preserves_business_and_removes_credentials():
     order = store.find_one("orders", {"_id": "order"})
     delete_user(store, "target", "actor")
     assert store.find_one("users", {"_id": "target"}) is None
-    for collection in ("devices", "login_approvals", "notifications", "incentive_configurations"):
+    for collection in ("devices", "login_approvals", "security_email_outbox", "notifications", "incentive_configurations"):
         assert store.count(collection, {"user_id": "target"}) == 0
     assert store.find_one("orders", {"_id": "order"}) == order
     for collection in ("customers", "quotations", "order_confirmations", "payments", "incentive_allocations", "audit_logs", "user_bank_details"):

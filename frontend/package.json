@@ -4,11 +4,13 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "test:login-location": "node --test tests/login-location.test.mjs",
     "dev": "vite --host 0.0.0.0 --port 3005",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3005"
   },
   "dependencies": {
+    "@fingerprintjs/fingerprintjs": "5.3.0",
     "chart.js": "^4.5.0",
     "lucide": "^0.468.0"
   },

@@ -370,7 +370,7 @@ def test_failed_mail_account_validation_preserves_existing_credentials(monkeypat
     with pytest.raises(ZohoIntegrationError) as raised:
         oauth.exchange_code("authorization-code")
 
-    assert raised.value.code == "ZOHO_ACCOUNT_LOOKUP_ERROR"
+    assert raised.value.code == "ZOHO_MAIL_API_SERVER_ERROR"
     after = store.find_one("integrations", {"_id": "zoho_mail"})
     assert after["refresh_token_encrypted"] == before["refresh_token_encrypted"]
     assert after["account_id"] == before["account_id"]
@@ -605,3 +605,73 @@ def test_integration_routes_require_admin(client):
     assert client.get("/api/v1/integrations/zoho/connect").status_code == 401
     assert client.post("/api/v1/integrations/zoho/test", json={"to": "person@example.com"}).status_code == 401
     assert client.post("/api/v1/integrations/zoho/disconnect", json={}).status_code == 401
+
+
+@pytest.mark.parametrize("old_stage,cleared", [("account_lookup", True), ("message_submission", False)])
+def test_successful_lookup_clears_only_recovered_lookup_error(monkeypatch, old_stage, cleared):
+    oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
+    store = connected_store(oauth)
+    error = {"code": "OLD_ERROR", "stage": old_stage, "diagnostic_id": "old-reference"}
+    store.update_one("integrations", {"_id": "zoho_mail"}, {"last_error": error})
+    before = store.find_one("integrations", {"_id": "zoho_mail"})
+    oauth._cache_access_token("cached-token", 3600)
+    monkeypatch.setattr("app.communication.zoho.requests.get", lambda *args, **kwargs: FakeResponse({
+        "status": {"code": 200}, "data": [{"accountId": "123", "primaryEmailAddress": oauth.from_address}]}))
+    result = oauth.status(refresh_aliases=True)
+    assert result["connected"] is True
+    assert result["last_error"] == (None if cleared else error)
+    after = store.find_one("integrations", {"_id": "zoho_mail"})
+    assert before["refresh_token_encrypted"] == after["refresh_token_encrypted"]
+
+
+@pytest.mark.parametrize("http,provider_code,message,expected", [
+    (401, "INVALID_OAUTHTOKEN", "Unauthorized", "ZOHO_MAIL_API_AUTH_ERROR"),
+    (403, "OAUTH_SCOPE_MISMATCH", "Insufficient scope", "ZOHO_MAIL_API_SCOPE_ERROR"),
+    (403, "FORBIDDEN", "Forbidden", "ZOHO_MAIL_API_AUTH_ERROR"),
+    (404, "INVALID_ACCOUNT", "Invalid account", "ZOHO_ACCOUNT_INVALID"),
+    (429, "TOO_MANY_REQUESTS", "Rate limited", "ZOHO_MAIL_API_RATE_LIMIT"),
+    (500, "INTERNAL_ERROR", "Internal Error", "ZOHO_MAIL_API_SERVER_ERROR"),
+])
+def test_lookup_failures_keep_http_status_and_nested_zoho_code(monkeypatch, http, provider_code, message, expected):
+    oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
+    connected_store(oauth)
+    monkeypatch.setattr("app.communication.zoho.requests.get", lambda *args, **kwargs: FakeResponse({
+        "status": {"code": http, "description": "failure"},
+        "data": {"errorCode": provider_code, "message": message}}, http))
+    with pytest.raises(ZohoIntegrationError) as raised:
+        oauth.lookup_account("synthetic-access")
+    exc = raised.value
+    assert exc.code == expected and exc.http_status == http and exc.zoho_error_code == provider_code
+    oauth.record_error(exc)
+    stored = oauth.integration()
+    assert stored["status"] == "connected"
+    assert stored["last_error"]["http_status"] == http
+    assert stored["last_error"]["zoho_error_code"] == provider_code
+
+
+def test_revoked_cached_token_refreshed_once_without_reconnect(monkeypatch):
+    oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
+    store = connected_store(oauth)
+    before = store.find_one("integrations", {"_id": "zoho_mail"})
+    oauth._cache_access_token("revoked-access", 3600)
+    tokens = []
+    def get(url, **kwargs):
+        tokens.append(kwargs["headers"]["Authorization"])
+        if len(tokens) == 1:
+            return FakeResponse({"status": {"code": 401}, "data": {"errorCode": "INVALID_OAUTHTOKEN"}}, 401)
+        return FakeResponse({"data": [{"accountId": "123", "primaryEmailAddress": oauth.from_address}]})
+    monkeypatch.setattr("app.communication.zoho.requests.get", get)
+    monkeypatch.setattr("app.communication.zoho.requests.post", lambda *args, **kwargs: FakeResponse({"access_token": "renewed-access", "expires_in": 3600}))
+    assert oauth.refresh_sender_identities()["account_id"] == "123"
+    assert tokens == ["Zoho-oauthtoken revoked-access", "Zoho-oauthtoken renewed-access"]
+    assert oauth.integration()["refresh_token_encrypted"] == before["refresh_token_encrypted"]
+
+
+def test_account_mismatch_does_not_replace_existing_account(monkeypatch):
+    oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
+    connected_store(oauth)
+    monkeypatch.setattr("app.communication.zoho.requests.get", lambda *args, **kwargs: FakeResponse({
+        "data": [{"accountId": "999", "primaryEmailAddress": oauth.from_address}]}))
+    with pytest.raises(ZohoIntegrationError, match="different account ID"):
+        oauth.refresh_sender_identities(access_token="synthetic-access")
+    assert oauth.integration()["account_id"] == "123"

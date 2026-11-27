@@ -70,6 +70,16 @@ class Config:
     # Device location is approximate network geolocation only. Forwarded
     # headers are honored only when the direct peer is explicitly trusted.
     TRUSTED_PROXY_IPS = os.getenv("TRUSTED_PROXY_IPS", "")
+    TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
+    TRUSTED_PROXY_PROTO_HOPS = int(os.getenv("TRUSTED_PROXY_PROTO_HOPS", "0"))
+    TRUSTED_PROXY_USE_X_REAL_IP = env_bool("TRUSTED_PROXY_USE_X_REAL_IP", False)
+    CLOUDFLARE_PROXY_IPS = os.getenv("CLOUDFLARE_PROXY_IPS", "")
+    LOGIN_LOCATION_POLICY_VERSION = "2026-11-27"
+    LOGIN_GPS_MAX_AGE_SECONDS = 120
+    LOGIN_GPS_MAX_ACCURACY_METERS = 1000
+    LOGIN_LOCATION_RETENTION_DAYS = max(1, min(365, int(os.getenv("LOGIN_LOCATION_RETENTION_DAYS", "90"))))
+    GPS_REVERSE_GEOCODER_URL = os.getenv("GPS_REVERSE_GEOCODER_URL", "")
+    LOGIN_SECURITY_EMAIL_ASYNC = env_bool("LOGIN_SECURITY_EMAIL_ASYNC", True)
     IP_GEO_PROVIDER = os.getenv("IP_GEO_PROVIDER", "ipinfo").strip().lower()
     IP_GEO_DATABASE_PATH = os.getenv("IP_GEO_DATABASE_PATH", "")
     IP_GEO_API_KEY = os.getenv("IP_GEO_API_KEY", "")
@@ -163,3 +173,9 @@ class TestConfig(Config):
     ZOHO_WORKDRIVE_ROOT_FOLDER_ID = ""
     ZOHO_WORKDRIVE_COMPANIES_ROOT_FOLDER_ID = ""
     DEVICE_ACCESS_MODE = "any_authorized_device"
+    TRUSTED_PROXY_IPS = ""
+    TRUSTED_PROXY_HOPS = 0
+    TRUSTED_PROXY_PROTO_HOPS = 0
+    TRUSTED_PROXY_USE_X_REAL_IP = False
+    CLOUDFLARE_PROXY_IPS = ""
+    LOGIN_SECURITY_EMAIL_ASYNC = False

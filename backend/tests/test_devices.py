@@ -246,7 +246,9 @@ def test_device_list_is_safe_structured_and_does_not_audit_passive_views(app):
 def test_forwarded_client_ip_requires_trusted_proxy(app):
     from app.devices.geolocation import client_ip
     app.config["TRUSTED_PROXY_IPS"] = "127.0.0.1"
-    with app.test_request_context("/", environ_base={"REMOTE_ADDR": "127.0.0.1"}, headers={"X-Forwarded-For": "198.51.100.24, 127.0.0.1"}):
-        assert client_ip() == "198.51.100.24"
-    with app.test_request_context("/", environ_base={"REMOTE_ADDR": "198.51.100.24"}, headers={"X-Forwarded-For": "203.0.113.5"}):
-        assert client_ip() == "198.51.100.24"
+    # Request contexts skip WSGI middleware. The central function never reads
+    # a raw forwarding header, even when the direct peer is a known proxy.
+    with app.test_request_context("/", environ_base={"REMOTE_ADDR": "127.0.0.1"}, headers={"X-Forwarded-For": "8.8.8.8"}):
+        assert client_ip() is None
+    with app.test_request_context("/", environ_base={"REMOTE_ADDR": "8.8.4.4"}, headers={"X-Forwarded-For": "1.1.1.1"}):
+        assert client_ip() == "8.8.4.4"

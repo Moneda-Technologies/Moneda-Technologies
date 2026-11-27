@@ -1087,6 +1087,14 @@
 .auth-form-wrap > .back-link { margin-bottom: 14px; }
 .auth-form-wrap > h2 { font-size: 1.55rem; letter-spacing: -.03em; margin: 7px 0; }.auth-form-wrap > p { color: var(--text-muted); font-size: .74rem; line-height: 1.5; margin: 0 0 20px; }
 .auth-form { display: grid; gap: 14px; }.input-icon { position: relative; }.input-icon svg { color: #999; left: 12px; position: absolute; top: 12px; }.input-icon input { padding-left: 39px; }
+.login-location-consent { background: #fff9df; border: 1px solid #efdda0; border-radius: 8px; margin: 12px 0 16px; padding: 13px; }
+.auth-form > .login-location-consent { margin: 0; min-width: 0; }
+.login-location-consent label { align-items: start; display: flex; gap: 10px; font-size: .75rem; font-weight: 650; line-height: 1.45; }
+.login-location-consent input[type="checkbox"] { flex: 0 0 18px; height: 18px; margin: 2px 0 0; min-height: 0; width: 18px; }
+.login-location-consent p { color: #656862; font-size: .65rem; line-height: 1.5; margin: 10px 0 0; }
+.login-location-consent [data-location-status] { display: block; font-size: .7rem; line-height: 1.4; margin-top: 8px; }
+.login-location-report { border-left: 2px solid var(--brand-yellow); display: grid; gap: 4px; margin: 8px 0; overflow-wrap: anywhere; padding: 8px 10px; }
+.login-location-report a { font-size: .72rem; text-decoration: underline; }
 .field-error { color:#b42318; display:block; font-size:.68rem; font-weight:600; line-height:1.4; margin-top:6px; }
 .auth-form input { min-height: 45px; }.auth-form .button { min-height: 45px; }.otp-input { font-size: 1.5rem; font-weight: 750; letter-spacing: .45em; text-align: center; }
 .auth-steps { display: flex; gap: 7px; margin: 0 0 18px; overflow: hidden; }

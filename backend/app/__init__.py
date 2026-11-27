@@ -63,6 +63,9 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
     elif config:
         app.config.from_object(config)
 
+    from app.middleware.client_ip import TrustedProxyFix
+    app.wsgi_app = TrustedProxyFix(app.wsgi_app, app.config)
+
     CORS(app, origins=[app.config["FRONTEND_ORIGIN"]], supports_credentials=True)
     app.config["PDF_DIRECTORY"].mkdir(parents=True, exist_ok=True)
     app.config["UPLOAD_DIRECTORY"].mkdir(parents=True, exist_ok=True)
@@ -187,6 +190,8 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
     app.extensions["exchange_rate_service"] = exchange_service
     app.extensions["otp_service"] = OtpService(store, app.extensions["email_service"])
     app.extensions["quotation_service"] = QuotationService(store, exchange_service)
+    from app.communication.security_outbox import initialize_security_email_worker
+    initialize_security_email_worker(app)
 
     @app.get("/health")
     def root_health():
@@ -302,7 +307,7 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         else:
             response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)")
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response

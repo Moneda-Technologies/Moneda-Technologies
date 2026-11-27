@@ -102,6 +102,10 @@ def _decision(token: str, action: str, reason: str, actor: dict | None):
         updated = device
     if device and not updated:
         return failure("Decision already completed by another administrator", status=409, error="decision_already_completed")
+    event_id = approval.get("login_event_id") or device.get("latest_login_event_id")
+    if event_id:
+        current_app.extensions["store"].update_one("login_events", {"_id": event_id, "user_id": device.get("user_id")},
+            {"approval_result": target, "approval_decided_at": now})
     audit("DEVICE_APPROVED" if target == APPROVED else "DEVICE_DENIED", "device", str((device or {}).get("_id") or ""), {
         "user_id": (device or {}).get("user_id"), "actor_user_id": (actor or {}).get("_id") or "email_approval",
         "reason": reason or None, "previous_status": previous_status, "new_status": target,

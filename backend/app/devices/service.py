@@ -13,7 +13,9 @@ from flask import current_app, g, request, session
 from app.api.responses import failure
 from app.repositories.store import ensure_utc, utcnow
 from app.services.audit import audit
-from app.devices.geolocation import client_ip, public_ip as normalize_public_ip, resolve as resolve_location
+from app.devices.geolocation import resolve as resolve_location
+from app.middleware.client_ip import get_client_ip, normalize_public_ip, log_ip_capture
+from app.auth.login_location import record_login_event, retained_location
 
 
 PENDING = "pending"
@@ -35,6 +37,8 @@ def _history_entry(action: str, device: dict[str, Any], *, previous_status: str 
         "new_status": new_status,
         "actor_user_id": actor_user_id,
         "timestamp": timestamp or utcnow(),
+        "ip_address": get_client_ip() if action == "DEVICE_LOGIN_ATTEMPT" else device.get("ip_address"),
+        "login_event_id": device.get("latest_login_event_id"),
     }
     if reason:
         entry["reason"] = reason
@@ -151,6 +155,9 @@ def _create_login_approval(user: dict[str, Any], device: dict[str, Any], *, now=
         "status": APPROVAL_PENDING,
         "created_at": now,
         "expires_at": expires,
+        "ip_address": device.get("ip_address"),
+        "location": device.get("location"),
+        "login_event_id": device.get("latest_login_event_id"),
     })
     current_app.extensions["store"].update_one("devices", {"_id": device["_id"]}, {
         "approval_request_id": attempt_id,
@@ -195,20 +202,30 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
     existing = store.find_one("devices", {"user_id": user_id, "token_hash": token_hash})
     now = utcnow()
     client = _client_details()
-    client_address = client_ip()
-    public_ip = normalize_public_ip(client_address)
-    location = resolve_location(public_ip)
+    public_ip = get_client_ip()
+    try:
+        location = resolve_location(public_ip)
+    except Exception:
+        # Location enrichment cannot prevent login or discard the verified IP.
+        location = {"city": None, "state": None, "country": None, "country_code": None,
+                    "location_source": "unavailable", "location_resolved_at": None}
+    ip_changes = {"current_login_ip": public_ip}
+    if public_ip:
+        ip_changes.update(ip_address=public_ip, public_ip=public_ip, last_ip=public_ip, last_activity_ip=public_ip)
+    event_fields = {"ip_address": public_ip, "public_ip": public_ip, "last_ip": public_ip,
+                    "current_login_ip": public_ip,
+                    "last_login_at": now, **client, **location, "location": location}
     # A revoked/denied credential cannot silently become trusted again. Rotate
     # the opaque browser token so the next login creates a fresh request.
     if existing and existing.get("device_status") in {REVOKED, DENIED}:
         existing_history = _append_history(existing, _history_entry(
-            "DEVICE_LOGIN_ATTEMPT", existing, previous_status=existing.get("device_status"),
+            "DEVICE_CREDENTIAL_REJECTED", {**existing, "ip_address": public_ip, "latest_login_event_id": None}, previous_status=existing.get("device_status"),
             new_status=existing.get("device_status"), timestamp=now,
         ))
         store.update_one("devices", {"_id": existing["_id"]}, {
             "last_seen_at": now, "last_activity_at": now, "last_login_at": now,
-            "last_login_result": str(existing.get("device_status")), "last_ip": public_ip,
-            "public_ip": public_ip, **client, **location, "location": location,
+            "last_login_result": str(existing.get("device_status")), **ip_changes,
+            **client, **location, "location": location,
             "device_history": existing_history,
         })
         token = secrets.token_urlsafe(32)
@@ -223,14 +240,15 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
         existing = {**existing, **approved}
     if existing:
         if existing.get("device_status") != REVOKED:
-            store.update_one("devices", {"_id": existing["_id"]}, {
-                "last_seen_at": now, "last_activity_at": now, "last_ip": public_ip, "public_ip": public_ip,
+            existing = store.update_one("devices", {"_id": existing["_id"]}, {
+                "last_seen_at": now, "last_activity_at": now, **ip_changes,
                 "user_agent": request.user_agent.string[:300],
                 "browser": client["browser_name"], "operating_system": client["os_name"],
                 **client, **location, "location": location, "last_login_at": now,
                 "last_login_result": str(existing.get("device_status") or PENDING),
-            })
-        device = {**existing, "last_seen_at": now}
+            }) or existing
+        device = {**existing, **event_fields, "last_seen_at": now}
+        record_login_event(user, device, client, now)
         token_expires = ensure_utc(device.get("approval_token_expires_at"))
         device["device_history"] = _append_history(device, _history_entry(
             "DEVICE_LOGIN_ATTEMPT", device, previous_status=device.get("device_status"),
@@ -244,7 +262,7 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
             # transaction.  This prevents one browser attempt from replacing
             # or authorizing a different attempt.
             attempt, _ = _create_login_approval(user, device, now=now)
-            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]})}
+            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]}), **event_fields}
             device["login_approval"] = attempt
             _notify_superadmins(user, device, attempt=attempt)
     else:
@@ -254,24 +272,31 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
             "device_name": f"{client['browser_name']} on {client['os_name']}",
             "device_status": status, "registered_at": now, "last_seen_at": now,
             "approval_state": APPROVAL_APPROVED if status == APPROVED else APPROVAL_PENDING,
-            "last_ip": public_ip, "public_ip": public_ip, "user_agent": request.user_agent.string[:300],
+            "ip_address": public_ip, "last_ip": public_ip, "public_ip": public_ip, "current_login_ip": public_ip,
+            "last_activity_ip": public_ip,
+            "user_agent": request.user_agent.string[:300],
             "browser": client["browser_name"], "operating_system": client["os_name"],
             "device_type": _device_type(), "last_activity_at": now,
             **client, "last_login_at": now, "last_login_result": status,
             "approval_required": status == PENDING,
             **location, "location": location,
             "approved_at": now if status == APPROVED else None,
-            "device_history": [_history_entry("DEVICE_LOGIN_ATTEMPT", {}, previous_status=None, new_status=status, timestamp=now)],
+            "device_history": [],
         })
+        record_login_event(user, device, client, now)
+        device["device_history"] = [_history_entry("DEVICE_LOGIN_ATTEMPT", device, previous_status=None, new_status=status, timestamp=now)]
+        store.update_one("devices", {"_id": device["_id"]}, {"device_history": device["device_history"]})
         audit("device_registered", "device", str(device["_id"]), {"user_id": user_id, "device_status": status})
         if status == PENDING:
             audit("device_approval_requested", "device", str(device["_id"]), {"user_id": user_id})
             device["device_history"].append(_history_entry("DEVICE_APPROVAL_REQUESTED", device, previous_status=status, new_status=PENDING))
             store.update_one("devices", {"_id": device["_id"]}, {"device_history": device["device_history"]})
             attempt, _ = _create_login_approval(user, device, now=now)
-            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]})}
+            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]}), **event_fields}
             device["login_approval"] = attempt
             _notify_superadmins(user, device, attempt=attempt)
+    saved_device = store.find_one("devices", {"_id": device["_id"]}) or {}
+    log_ip_capture(stored=bool(public_ip and saved_device.get("ip_address") == public_ip), stage="device")
     return device
 
 
@@ -286,7 +311,9 @@ def establish_device_session(user: dict[str, Any]) -> dict[str, Any]:
     session["device_access_mode"] = policy_for(user)
     if str(user.get("role_id") or "") == "superadmin":
         audit("superadmin_device_gate_exempted", "user", str(user.get("_id")), {"device_id": str(device.get("_id"))})
-    return {"device_status": status, "application_access": status == APPROVED, "login_approval_id": attempt.get("_id")}
+    # Keep the full event internally for notifications; auth responses expose
+    # only _session_result(), never device credentials or approval tokens.
+    return {**device, "device_status": status, "application_access": status == APPROVED, "login_approval_id": attempt.get("_id")}
 
 
 def current_device(user: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -314,13 +341,15 @@ def touch_current_device_activity() -> None:
         return
     store.update_one("devices", {"_id": device_id, "user_id": user_id, "device_status": APPROVED}, {
         "last_seen_at": now, "last_activity_at": now,
+        **({"last_activity_ip": get_client_ip()} if get_client_ip() else {}),
     })
 
 
 def device_access_status(user: dict[str, Any] | None = None) -> dict[str, Any]:
     user = user or {}
     if policy_for(user) == "any_authorized_device":
-        return {"device_status": APPROVED, "application_access": True}
+        device = current_device(user) or {}
+        return {"device_status": APPROVED, "application_access": True, "ip_address": device_ip(device)}
     device = current_device(user)
     status = str((device or {}).get("device_status") or session.get("device_status") or PENDING)
     return {
@@ -333,6 +362,7 @@ def device_access_status(user: dict[str, Any] | None = None) -> dict[str, Any]:
         "reinstated_at": (device or {}).get("reinstated_at"),
         "reinstatement_reason": (device or {}).get("reinstatement_reason"),
         "location": (device or {}).get("location"),
+        "ip_address": device_ip(device or {}),
     }
 
 
@@ -353,7 +383,11 @@ def safe_device(row: dict[str, Any], *, current_session: bool = False, include_p
     public_ref = row.get("device_ref") or f"device-{hashlib.sha256(str(row.get('_id', '')).encode()).hexdigest()[:16]}"
     history = []
     for item in row.get("device_history") or []:
-        history.append({key: item.get(key) for key in ("action", "previous_status", "new_status", "reason", "timestamp")})
+        entry = {key: item.get(key) for key in ("action", "previous_status", "new_status", "reason", "timestamp")}
+        if include_public_ip:
+            entry["ip_address"] = normalize_public_ip(item.get("ip_address"))
+            entry["location_report"] = retained_location(item.get("login_event_id"), row.get("user_id"), row.get("_id"))
+        history.append(entry)
     location = row.get("location")
     if isinstance(location, dict):
         location = {key: location.get(key) for key in ("label", "city", "state", "country", "country_code")}
@@ -388,8 +422,20 @@ def safe_device(row: dict[str, Any], *, current_session: bool = False, include_p
         "current_session": current_session, "presence_status": presence_status, "history": history, "location_source": row.get("location_source"),
         "location_resolved_at": row.get("location_resolved_at")}
     if include_public_ip:
-        result["public_ip"] = row.get("public_ip") or row.get("last_ip")
+        result["ip_address"] = device_ip(row)
+        result["public_ip"] = result["ip_address"]
+        result["fingerprint"] = row.get("fingerprint")
+        result["location_report"] = retained_location(row.get("latest_login_event_id"), row.get("user_id"), row.get("_id"))
     return result
+
+
+def device_ip(device: dict[str, Any]) -> str | None:
+    # Explicit None means this event could not establish an IP. Never replace
+    # that with an address left over from a previous login.
+    if "current_login_ip" in device:
+        return normalize_public_ip(device["current_login_ip"])
+    return next((ip for field in ("ip_address", "public_ip", "last_ip")
+                 if (ip := normalize_public_ip(device.get(field)))), None)
 
 
 def _admin_recipients() -> list[str]:
@@ -405,6 +451,9 @@ def _insert_notifications(user_ids: list[str], *, notification_type: str, title:
         store.insert_one("notifications", {
             "user_id": user_id, "type": notification_type, "title": title,
             "message": message, "device_id": public_ref or None, "read": False,
+            "ip_address": device_ip(device),
+            "event_at": device.get("last_login_at"),
+            "login_event_id": device.get("latest_login_event_id"),
         })
 
 
@@ -439,6 +488,18 @@ def _send_security_email(*, recipients: list[str], subject: str, html: str, requ
         current_app.logger.exception("device security notification failed diagnostic_id=%s", request_id)
 
 
+def _gps_email_details(device: dict[str, Any]) -> str:
+    from html import escape
+    event = device.get("_login_event")
+    if not isinstance(event, dict):
+        return ""
+    latitude, longitude = event["latitude"], event["longitude"]
+    return (f"<p><strong>GPS location (reported by browser):</strong> {latitude}, {longitude}<br>"
+            f"<strong>GPS accuracy:</strong> {event['accuracy_meters']} metres<br>"
+            f"<strong>Readable address:</strong> {escape(str(event.get('location_address') or 'Unavailable'))}<br>"
+            f"<a href='https://www.google.com/maps/search/?api=1&amp;query={latitude}%2C{longitude}'>View on Map</a></p>")
+
+
 def notify_login_attempt(user: dict[str, Any], device: dict[str, Any], status: str) -> None:
     """Record and notify one real authentication attempt (never polling)."""
     status_labels = {
@@ -449,7 +510,8 @@ def notify_login_attempt(user: dict[str, Any], device: dict[str, Any], status: s
     device_id = str(device.get("_id") or "")
     audit("DEVICE_LOGIN_ATTEMPT", "device", device_id, {
         "user_id": user.get("_id"), "device_status": status,
-        "location": _location_label(device), "public_ip": device.get("public_ip") or device.get("last_ip"), "authenticated": True,
+        "location": _location_label(device), "ip_address": device_ip(device), "public_ip": device_ip(device), "authenticated": True,
+        "login_event_id": device.get("latest_login_event_id"),
     })
     recipients = _admin_recipients()
     admin_rows, _ = current_app.extensions["store"].list("users", {"role_id": "superadmin", "active": True}, limit=500)
@@ -472,19 +534,27 @@ def notify_login_attempt(user: dict[str, Any], device: dict[str, Any], status: s
         )
         return
     from html import escape
-    browser = escape(str(device.get("browser") or "Browser"))
-    operating_system = escape(str(device.get("operating_system") or "Unknown"))
+    browser = escape(" ".join(str(device.get(key) or "") for key in ("browser_name", "browser_version")).strip() or str(device.get("browser") or "Browser"))
+    operating_system = escape(" ".join(str(device.get(key) or "") for key in ("os_name", "os_version")).strip() or str(device.get("operating_system") or "Unknown"))
     device_type = escape(str(device.get("device_type") or "Desktop"))
     request_id = f"DVCLOGIN-{secrets.token_hex(5).upper()}"
     body = ("<div style='font-family:Arial,sans-serif'><h2>User login detected</h2>"
             f"<p><strong>User:</strong> {escape(str(user.get('name') or 'User'))}<br>"
             f"<strong>Email:</strong> {escape(str(user.get('email') or ''))}<br>"
-            f"<strong>Device:</strong> {browser} · {operating_system} · {device_type}<br>"
+            f"<strong>Browser:</strong> {browser}<br><strong>Device:</strong> {device_type}<br><strong>Operating System:</strong> {operating_system}<br>"
              f"<strong>Location:</strong> {escape(_location_label(device))}<br>"
-             f"<strong>Public IP:</strong> {escape(str(device.get('public_ip') or device.get('last_ip') or 'Unavailable'))}<br>"
-            f"<strong>Time:</strong> {escape(_localized_timestamp(user))}<br>"
-            f"<strong>Status:</strong> {escape(status_labels.get(status, status))}</p></div>")
-    _send_security_email(recipients=recipients, subject="User login detected", html=body, request_id=request_id)
+             f"<strong>Public IP:</strong> {escape(str(device_ip(device) or 'Unavailable'))}<br>"
+            f"<strong>Time:</strong> {escape(str(ensure_utc(device.get('last_login_at')) or now))} UTC<br>"
+            f"<strong>Status:</strong> {escape(status_labels.get(status, status))}</p>{_gps_email_details(device)}</div>")
+    if current_app.config.get("LOGIN_SECURITY_EMAIL_ASYNC"):
+        from app.communication.security_outbox import queue_login_email
+        try:
+            queue_login_email(recipients=recipients, subject="User login detected", html=body, request_id=request_id, device=device)
+        except Exception:
+            current_app.logger.warning("login_security_email queue_unavailable=true fallback=inline")
+            _send_security_email(recipients=recipients, subject="User login detected", html=body, request_id=request_id)
+    else:
+        _send_security_email(recipients=recipients, subject="User login detected", html=body, request_id=request_id)
 
 
 def notify_reinstatement(user: dict[str, Any], device: dict[str, Any], *, actor_name: str, reason: str) -> None:
@@ -595,11 +665,12 @@ def _notify_superadmins(user: dict[str, Any], device: dict[str, Any], *, reinsta
             f"<strong>Email:</strong> {escape(str(user.get('email') or ''))}<br>"
             f"<strong>Device:</strong> {browser} · {operating_system} · {device_type}<br>"
              f"<strong>Location:</strong> {escape(_location_label(updated))}<br>"
-             f"<strong>Public IP:</strong> {escape(str(updated.get('public_ip') or updated.get('last_ip') or 'Unavailable'))}<br>"
+             f"<strong>Public IP:</strong> {escape(str(device_ip(updated) or 'Unavailable'))}<br>"
+             f"<strong>Time:</strong> {escape(str(ensure_utc(updated.get('last_login_at')) or utcnow()))} UTC<br>"
              f"<strong>Original registration:</strong> {escape(str(updated.get('registered_at') or utcnow()))}<br>"
             + (f"<strong>Reinstated by:</strong> {escape(str(updated.get('reinstated_by_name') or 'Moneda administrator'))}<br><strong>Reinstatement reason:</strong> {escape(str(updated.get('reinstatement_reason') or ''))}<br>" if reinstated else "")
             + "<strong>Current status:</strong> Pending approval</p>"
-            f"<p><a href='{action_url}?action=approve' style='display:inline-block;padding:12px 18px;background:#16865b;color:#fff;text-decoration:none;border-radius:6px;font-weight:700'>Accept Login</a> &nbsp; "
+            f"{_gps_email_details(updated)}<p><a href='{action_url}?action=approve' style='display:inline-block;padding:12px 18px;background:#16865b;color:#fff;text-decoration:none;border-radius:6px;font-weight:700'>Accept Login</a> &nbsp; "
             f"<a href='{action_url}?action=deny' style='display:inline-block;padding:12px 18px;background:#b42318;color:#fff;text-decoration:none;border-radius:6px;font-weight:700'>Decline Login</a></p></div>")
     try:
         current_app.extensions["email_service"].send(

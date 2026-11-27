@@ -11,6 +11,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.communication.email import EmailProvider
 from app.repositories.store import Store, ensure_utc, utcnow
+from app.auth.diagnostics import auth_stage
 
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,7 @@ class OtpService:
                 request_id: str | None = None, return_challenge: bool = False) -> bool | dict[str, Any]:
         trace_id = request_id or "otp-untracked"
         email = email.lower().strip()
-        user = self.store.find_one("users", {"email": email})
+        user = find_user_by_email(self.store, email)
         if purpose in {"login", "reset"} and (not user or str(user.get("role_id") or "") != "superadmin"):
             return False
         if purpose == "signup" and user:
@@ -66,6 +67,7 @@ class OtpService:
             result = (send_otp(to=[email], html=html, request_id=request_id) if callable(send_otp) else
                       self.email_provider.send(to=[email], subject="Moneda Technologies — Email Verification Code", html=html, request_id=request_id))
             logger.info("[%s] otp stage=email_submission result=PASS purpose=%s", trace_id, purpose)
+            auth_stage("otp_delivery", otp_generated=True, otp_email_submitted=True, session_established=False)
             self.store.insert_one("email_logs", {
                 "recipient": email, "subject": "Moneda Technologies — Email Verification Code", "message_type": f"otp_{purpose}",
                 "status": "sent", "provider_id": result.get("id"), "diagnostic_id": result.get("diagnostic_id"),
@@ -78,6 +80,7 @@ class OtpService:
                 getattr(exc, "error_code", "MESSAGE_SUBMISSION_FAILED"),
             )
             self.store.update_one("otp_challenges", {"_id": row["_id"]}, {"used": True})
+            auth_stage("otp_delivery", otp_generated=True, otp_email_submitted=False, session_established=False)
             self.store.insert_one("email_logs", {
                 "recipient": email, "subject": "Moneda Technologies — Email Verification Code", "message_type": f"otp_{purpose}",
                 "status": "failed", "diagnostic_id": getattr(exc, "diagnostic_id", None),
@@ -90,7 +93,7 @@ class OtpService:
 
     def verify(self, email: str, purpose: str, code: str, *, pending_signup_id: str | None = None) -> dict[str, Any] | None:
         row = self.verify_challenge(email, purpose, code, pending_signup_id=pending_signup_id)
-        return self.store.find_one("users", {"email": email.lower().strip()}) if row else None
+        return find_user_by_email(self.store, email) if row else None
 
     def verify_challenge(self, email: str, purpose: str, code: str, *, pending_signup_id: str | None = None,
                          extra_query: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -101,15 +104,18 @@ class OtpService:
         row = self.store.find_one("otp_challenges", query)
         expires_at = self._normalized_datetime(row, "expires_at", "otp-verify") if row else None
         if not row or not expires_at or expires_at < utcnow():
+            auth_stage("otp_verification", otp_challenge_found=bool(row), otp_expired=bool(expires_at and expires_at < utcnow()), otp_verified=False)
             raise OtpError("The verification code is invalid or expired")
         attempts = int(row.get("attempts", 0)) + 1
         if attempts > int(row.get("max_attempts", 5)):
             self.store.update_one("otp_challenges", {"_id": row["_id"]}, {"used": True})
             raise OtpError("Maximum verification attempts exceeded")
         if not check_password_hash(row["code_hash"], code):
+            auth_stage("otp_verification", otp_challenge_found=True, otp_expired=False, otp_verified=False)
             self.store.update_one("otp_challenges", {"_id": row["_id"]}, {"attempts": attempts})
             raise OtpError("The verification code is invalid or expired")
         self.store.update_one("otp_challenges", {"_id": row["_id"]}, {"attempts": attempts, "used": True})
+        auth_stage("otp_verification", otp_challenge_found=True, otp_expired=False, otp_verified=True)
         return row
 
     @staticmethod
@@ -139,17 +145,38 @@ def find_user_by_identifier(store: Store, identifier: str) -> dict[str, Any] | N
     if user:
         return user
     escaped = re.escape(value)
-    user = store.find_one("users", {"username": {"$regex": f"^{escaped}$"}})
+    user = store.find_one("users", {"username_normalized": value.lower()})
     if user:
         return user
-    return store.find_one("users", {"email": value.lower()})
+    user = store.find_one("users", {"username": {"$regex": f"^{escaped}$", "$options": "i"}})
+    if user:
+        return user
+    return find_user_by_email(store, value)
+
+
+def find_user_by_email(store: Store, email: str) -> dict[str, Any] | None:
+    value = email.strip().lower()
+    return store.find_one("users", {"email": value}) or store.find_one(
+        "users", {"email": {"$regex": f"^{re.escape(value)}$", "$options": "i"}})
 
 
 def verify_password(store: Store, identifier: str, password: str) -> dict[str, Any] | None:
     user = find_user_by_identifier(store, identifier)
-    if not user or not user.get("active", False):
+    auth_stage("password_user_lookup", lookup_succeeded=bool(user), account_active=(user.get("active") is True) if user else None,
+               otp_required=False)
+    if not user or user.get("active") is not True:
         return None
     password_hash = str(user.get("password_hash", ""))
-    if not password_hash or not check_password_hash(password_hash, password):
+    supported = password_hash.startswith(("scrypt:", "pbkdf2:")) and password_hash.count("$") == 2
+    verified = False
+    verification_error = False
+    try:
+        if supported:
+            verified = check_password_hash(password_hash, password)
+    except (ValueError, TypeError, OverflowError):
+        verification_error = True
+    auth_stage("password_verification", password_hash_present=bool(password_hash), password_hash_supported=supported,
+               password_verified=verified, verification_error=verification_error)
+    if not verified:
         return None
     return user

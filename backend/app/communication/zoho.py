@@ -63,11 +63,18 @@ def integration_diagnostic_id() -> str:
 
 
 class ZohoIntegrationError(RuntimeError):
-    def __init__(self, code: str, message: str, *, stage: str, diagnostic_id: str | None = None) -> None:
+    def __init__(self, code: str, message: str, *, stage: str, diagnostic_id: str | None = None,
+                 http_status: int | None = None, zoho_error_code: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.stage = stage
         self.diagnostic_id = diagnostic_id or integration_diagnostic_id()
+        self.http_status = http_status
+        self.zoho_error_code = zoho_error_code
+
+    def diagnostic(self) -> dict[str, Any]:
+        return {"code": self.code, "stage": self.stage, "diagnostic_id": self.diagnostic_id,
+                "http_status": self.http_status, "zoho_error_code": self.zoho_error_code}
 
 
 class _CredentialCipher:
@@ -225,9 +232,9 @@ class ZohoMailOAuth:
                 self.refresh_sender_identities(diagnostic_id=diagnostic_id)
                 row = self.integration() or row
             except ZohoIntegrationError as exc:
-                sender_validation_error = {
-                    "code": exc.code, "stage": exc.stage, "diagnostic_id": exc.diagnostic_id,
-                }
+                self.record_error(exc)
+                row = self.integration() or row
+                sender_validation_error = exc.diagnostic()
         last_error = row.get("last_error") or configuration_error
         state = "connected" if connected else "error" if last_error else "not_connected"
         account_email = str(row.get("account_email") or row.get("from_address") or self.from_address or "")
@@ -622,7 +629,7 @@ class ZohoMailOAuth:
             logger.error(
                 "account_lookup_result=%s account_lookup_success=false account_lookup_endpoint_host=%s zoho_error_code=%s diagnostic_id=%s response=%s",
                 response.status_code, endpoint_host, self._zoho_error_code(response),
-                diagnostic_id, self._sanitized_response_text(response),
+                diagnostic_id, self._sanitized_response_text(response).replace(access_token, "[REDACTED]"),
             )
             raise
         data: Any = payload.get("data") or payload.get("accounts") or []
@@ -634,7 +641,7 @@ class ZohoMailOAuth:
             "account_lookup_result=%s account_lookup_success=%s account_lookup_accounts_count=%s diagnostic_id=%s account_lookup_endpoint_host=%s",
             response.status_code, response.status_code < 400, len(rows), diagnostic_id, endpoint_host,
         )
-        selected = next((row for row in rows if expected in self._row_emails(row)), None)
+        selected = next((row for row in rows if isinstance(row, dict) and self._row_email(row) == expected), None)
         if not selected:
             logger.error(
                 "account_lookup_result=%s account_lookup_success=false account_lookup_accounts_count=%s diagnostic_id=%s account_lookup_endpoint_host=%s error_code=ZOHO_ACCOUNT_LOOKUP_ERROR reason=sender_not_found",
@@ -643,7 +650,7 @@ class ZohoMailOAuth:
             raise ZohoIntegrationError(
                 "ZOHO_ACCOUNT_LOOKUP_ERROR",
                 "The authorized Zoho account does not contain the configured sender mailbox",
-                stage="account_lookup", diagnostic_id=diagnostic_id,
+                stage="account_lookup", diagnostic_id=diagnostic_id, http_status=response.status_code,
             )
         account_id = str(selected.get("accountId") or selected.get("account_id") or selected.get("id") or "").strip()
         if not account_id:
@@ -653,7 +660,13 @@ class ZohoMailOAuth:
             )
             raise ZohoIntegrationError(
                 "ZOHO_ACCOUNT_LOOKUP_ERROR", "Zoho account lookup did not return an account ID",
-                stage="account_lookup", diagnostic_id=diagnostic_id,
+                stage="account_lookup", diagnostic_id=diagnostic_id, http_status=response.status_code,
+            )
+        expected_account_id = self._account_id()
+        if expected_account_id and account_id != expected_account_id:
+            raise ZohoIntegrationError(
+                "ZOHO_ACCOUNT_MISMATCH", "Zoho returned a different account ID for the configured primary mailbox",
+                stage="account_lookup", diagnostic_id=diagnostic_id, http_status=response.status_code,
             )
         allowed_from_addresses = sorted(self._row_emails(selected))
         return {
@@ -666,15 +679,28 @@ class ZohoMailOAuth:
                                   diagnostic_id: str | None = None) -> dict[str, Any]:
         diagnostic_id = diagnostic_id or integration_diagnostic_id()
         token = access_token or self.access_token_with_source()[0]
-        account = self.lookup_account(
-            token, mail_api_base=self.mail_api_base_url(), diagnostic_id=diagnostic_id,
-        )
+        try:
+            account = self.lookup_account(
+                token, mail_api_base=self.mail_api_base_url(), diagnostic_id=diagnostic_id, transient_retries=2,
+            )
+        except ZohoIntegrationError as exc:
+            if access_token or exc.http_status != 401:
+                raise
+            # A token can be revoked before its cached expiry. Retry once with
+            # the existing refresh credential; never disconnect on lookup error.
+            with self._token_lock:
+                self._access_token = None
+            token = self.access_token_with_source()[0]
+            account = self.lookup_account(token, mail_api_base=self.mail_api_base_url(), diagnostic_id=diagnostic_id)
         self.store.update_one("integrations", {"_id": INTEGRATION_ID}, {
             "account_id": account["account_id"],
             "account_email": account["account_email"],
             "allowed_from_addresses": account["allowed_from_addresses"],
             "sender_identities_checked_at": datetime.now(timezone.utc),
         }, upsert=True)
+        previous_error = (self.integration() or {}).get("last_error") or {}
+        if previous_error.get("stage") == "account_lookup":
+            self.store.update_one("integrations", {"_id": INTEGRATION_ID, "last_error": previous_error}, {"last_error": None})
         return account
 
     def allowed_senders(self, row: dict[str, Any] | None = None) -> set[str]:
@@ -826,7 +852,7 @@ class ZohoMailOAuth:
         status = "connected" if self.status().get("connected") else "error"
         self.store.update_one("integrations", {"_id": INTEGRATION_ID}, {
             "provider": "zoho_mail_api", "status": status,
-            "last_error": {"code": exc.code, "stage": exc.stage, "diagnostic_id": exc.diagnostic_id},
+            "last_error": exc.diagnostic(),
             **({"account_id": row.get("account_id")} if row.get("account_id") else {}),
         }, upsert=True)
 
@@ -876,21 +902,33 @@ class ZohoMailOAuth:
             payload = {}
         payload = payload if isinstance(payload, dict) else {}
         status = payload.get("status") if isinstance(payload.get("status"), dict) else {}
-        rejected = response.status_code >= 400 or bool(payload.get("error")) or status.get("code") not in (None, 200)
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        provider_code = ZohoMailOAuth._zoho_error_code(response)
+        rejected = (response.status_code >= 400 or bool(payload.get("error")) or
+                    bool(payload.get("errorCode") or payload.get("error_code")) or
+                    bool(data.get("errorCode") or data.get("error_code")) or
+                    status.get("code") not in (None, 200, "200"))
         if rejected:
-            description = payload.get("error") or payload.get("message") or status.get("description") or "Zoho rejected the request"
+            description = data.get("message") or payload.get("error") or payload.get("message") or status.get("description") or "Zoho rejected the request"
             normalized_description = str(description).casefold()
-            if response.status_code == 429:
+            effective_status = str(status.get("code") or response.status_code)
+            if stage == "account_lookup" and "scope" in (normalized_description + " " + provider_code.lower()):
+                error_code = "ZOHO_MAIL_API_SCOPE_ERROR"
+            elif response.status_code == 429 or effective_status == "429":
                 error_code = "ZOHO_MAIL_API_RATE_LIMIT"
-            elif response.status_code in {401, 403} and stage not in {"token_exchange", "token_refresh"}:
+            elif (response.status_code in {401, 403} or effective_status in {"401", "403"}) and stage not in {"token_exchange", "token_refresh"}:
                 error_code = "ZOHO_MAIL_API_AUTH_ERROR"
+            elif stage == "account_lookup" and (response.status_code >= 500 or effective_status.startswith("5")):
+                error_code = "ZOHO_MAIL_API_SERVER_ERROR"
+            elif stage == "account_lookup" and (response.status_code == 404 or effective_status == "404" or "invalid account" in normalized_description):
+                error_code = "ZOHO_ACCOUNT_INVALID"
             elif stage == "message_submission" and any(term in normalized_description for term in ("sender", "from address", "fromaddress")):
                 error_code = "SENDER_INVALID"
             else:
                 error_code = code
             raise ZohoIntegrationError(
-                error_code, f"Zoho request failed: {str(description)[:160]}",
-                stage=stage, diagnostic_id=diagnostic_id,
+                error_code, "Zoho account lookup failed; inspect the HTTP status and provider error code" if stage == "account_lookup" else f"Zoho request failed: {str(description)[:160]}",
+                stage=stage, diagnostic_id=diagnostic_id, http_status=response.status_code, zoho_error_code=provider_code,
             )
         return payload
 
@@ -903,8 +941,10 @@ class ZohoMailOAuth:
         if not isinstance(payload, dict):
             return "unavailable"
         status = payload.get("status") if isinstance(payload.get("status"), dict) else {}
-        value = payload.get("errorCode") or payload.get("error_code") or payload.get("error") or status.get("code")
-        return str(value or "unavailable")[:80]
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        value = data.get("errorCode") or data.get("error_code") or payload.get("errorCode") or payload.get("error_code") or payload.get("error") or status.get("code")
+        text = str(value or "unavailable")
+        return text[:80] if re.fullmatch(r"[A-Za-z0-9_.-]+", text) else "unavailable"
 
     @staticmethod
     def _sanitized_response_text(response: requests.Response) -> str:
