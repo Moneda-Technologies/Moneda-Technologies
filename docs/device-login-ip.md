@@ -1,5 +1,48 @@
 # Device login IP tracking on the VPS
 
+## Production incident verified on 2026-11-27
+
+The approved login at `2026-11-27T12:04:55.062000` stored a null IP because
+the live backend had `TRUSTED_PROXY_HOPS=0`. It trusted the frontend for HTTPS
+protocol forwarding but IP forwarding was separately disabled. Its diagnostic
+reported `forwarded_chain_invalid_or_missing`, `trusted_proxy=true`, and
+`trusted_proxy_hops=0`. The public IP had reached the backend in the forwarding
+header and was discarded at the WSGI trust boundary, before persistence.
+
+The measured path is browser -> Ubuntu host Nginx (TLS) -> loopback port 3005
+-> Docker Nginx -> Flask. A marked HTTPS request reached Flask from
+`172.16.5.5`; its IP header ended with the real visitor address and Docker host
+gateway `172.16.5.1`. No Cloudflare edge was present. The host Nginx now sets
+`X-Forwarded-For $remote_addr` instead of appending client-supplied values;
+Docker Nginx appends its verified peer, the gateway. Both published application
+ports are loopback-only. The separate protocol header contains one value.
+
+The measured VPS settings are:
+
+```dotenv
+TRUSTED_PROXY_IPS=172.16.5.5,172.16.5.1
+TRUSTED_PROXY_HOPS=2
+TRUSTED_PROXY_PROTO_HOPS=1
+TRUSTED_PROXY_USE_X_REAL_IP=false
+CLOUDFLARE_PROXY_IPS=
+```
+
+These are verified addresses for this deployment, not portable defaults. After
+container recreation, compare the frontend's current address/gateway with the
+exact allowlist before accepting a deployment. Do not widen trust to all Docker
+networks. The host file changed is
+`/etc/nginx/sites-available/calculator.monedatechnologies.com`, with its original
+saved as `.before-ip-fix-20261127`. Nginx configuration validation and reload
+are required when changing this host file; rebuilding Docker alone does not
+update it. The backend `.env` change requires container recreation.
+
+Authentication IP diagnostics include the numeric socket peer, sanitized original
+and processed forwarding chains, normalized request address/access route, header
+presence, both trust counts, resolved IP, and storage result. Invalid header
+strings become null, and logged chains are bounded. Passwords, cookies, OTPs,
+authorization values and GPS reports are excluded. Old login events remain
+unchanged; a fresh real login is required to verify persistence and display.
+
 The production ingress must be verified before enabling forwarded addresses.
 Port 3005 is for testing; its routing is not evidence of the production path.
 No platform-specific proxy assumption is built into the application.

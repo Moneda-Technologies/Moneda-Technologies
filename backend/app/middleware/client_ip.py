@@ -165,7 +165,13 @@ def proxy_diagnostics() -> dict:
         "source": request.environ.get("moneda.ip_source", "remote_addr"),
         "forwarded_for": [address(part.strip()) for part in request.environ.get("moneda.forwarded_for", "").split(",") if part.strip()],
         "real_ip": address(request.environ.get("moneda.real_ip")),
+        "cf_connecting_ip": address(request.headers.get("CF-Connecting-IP", "")[:128]),
+        "request_remote_addr": address(request.remote_addr),
+        "access_route": [address(part) for part in list(request.access_route)[:16]],
+        "processed_forwarded_for": [address(part.strip()) for part in
+                                    request.headers.get("X-Forwarded-For", "")[:4096].split(",")[:16] if part.strip()],
         "trusted_proxy_hops": int(current_app.config.get("TRUSTED_PROXY_HOPS", 0)),
+        "trusted_protocol_hops": int(current_app.config.get("TRUSTED_PROXY_PROTO_HOPS", 0)),
         "x_real_ip_enabled": bool(current_app.config.get("TRUSTED_PROXY_USE_X_REAL_IP", False)),
     }
 
@@ -177,7 +183,7 @@ def log_ip_capture(*, stored: bool, stage: str) -> None:
     if not details["ip_address"]:
         reason = "non_public_peer"
         if details["peer_trusted"]:
-            reason = "forwarded_chain_invalid_or_missing"
+            reason = "ip_forwarding_disabled" if not details["trusted_proxy_hops"] else "forwarded_chain_invalid_or_missing"
         elif request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP") or request.headers.get("CF-Connecting-IP"):
             reason = "untrusted_forwarding_peer"
     current_app.logger.info("client_ip_diagnostic %s", json.dumps({
@@ -187,4 +193,9 @@ def log_ip_capture(*, stored: bool, stage: str) -> None:
         "reason": reason, "trusted_proxy_hops": details["trusted_proxy_hops"],
         "connection_ip_kind": details["connection_ip_kind"],
         "forwarded_headers_present": details["forwarded_headers_present"],
+        "forwarded_for": details["forwarded_for"][:16], "real_ip": details["real_ip"],
+        "cf_connecting_ip": details["cf_connecting_ip"],
+        "request_remote_addr": details["request_remote_addr"], "access_route": details["access_route"],
+        "processed_forwarded_for": details["processed_forwarded_for"],
+        "trusted_protocol_hops": details["trusted_protocol_hops"],
     }, sort_keys=True))

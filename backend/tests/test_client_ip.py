@@ -70,7 +70,7 @@ def test_duplicate_forwarded_headers_and_ipv6_proxy():
 
 
 @pytest.mark.parametrize("role", ["user", "admin"])
-@pytest.mark.parametrize("ingress", ["nginx", "cloudflare"])
+@pytest.mark.parametrize("ingress", ["nginx", "cloudflare", "production_vps"])
 def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch, role, ingress):
     from werkzeug.security import generate_password_hash
     from app.devices import geolocation
@@ -79,6 +79,8 @@ def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch,
                       IP_GEO_PROVIDER="none", DEVICE_ACCESS_MODE="approved_devices_only")
     if ingress == "cloudflare":
         app.config.update(TRUSTED_PROXY_HOPS=2, CLOUDFLARE_PROXY_IPS="173.245.48.0/20")
+    if ingress == "production_vps":
+        app.config.update(TRUSTED_PROXY_HOPS=2, TRUSTED_PROXY_IPS="172.16.5.5,172.16.5.1")
     app.wsgi_app = TrustedProxyFix(app.wsgi_app, app.config)
     store.insert_one("users", {"_id": "ip-user", "username": "ip-user", "role_id": role,
                                "active": True, "name": "IP User", "email": "ip@example.test",
@@ -90,7 +92,11 @@ def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch,
         headers = {"X-Forwarded-For": ip} if ingress == "nginx" else {
             "X-Forwarded-For": f"{ip}, 173.245.48.1", "CF-Connecting-IP": ip,
         }
-        response = client.post("/api/v1/auth/login", json=payload, headers=headers)
+        if ingress == "production_vps":
+            headers = {"X-Forwarded-For": f"1.1.1.1, {ip}, 172.16.5.1", "X-Real-IP": "172.16.5.1",
+                       "CF-Connecting-IP": "9.9.9.9"}
+        peer = {"REMOTE_ADDR": "172.16.5.5"} if ingress == "production_vps" else {}
+        response = client.post("/api/v1/auth/login", json=payload, headers=headers, environ_overrides=peer)
         assert response.status_code == 200
         assert not {"token_hash", "login_approval", "approval_token_hash"}.intersection(response.json["data"])
         device = store.find_one("devices", {"user_id": "ip-user"})
@@ -124,10 +130,13 @@ def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch,
     attempts = [event for event in device["device_history"] if event["action"] == "DEVICE_LOGIN_ATTEMPT"]
     assert [event["ip_address"] for event in attempts] == ["8.8.8.8", "2606:4700:4700::1111"]
     # A failed IP determination must not reuse the previous login's address.
-    assert client.post("/api/v1/auth/login", json=payload).status_code == 200
+    assert client.post("/api/v1/auth/login", json=payload, environ_overrides=peer).status_code == 200
     saved = store.find_one("devices", {"user_id": "ip-user"})
     assert saved["ip_address"] == saved["public_ip"] == saved["last_ip"] == "2606:4700:4700::1111"
     assert saved["current_login_ip"] is None
+    login_ips = [event.get("ip_address") for event in store.list("login_events", {"user_id": "ip-user"}, limit=100)[0]]
+    assert len(login_ips) == 3
+    assert set(login_ips) == {"8.8.8.8", "2606:4700:4700::1111", None}
     assert client.get("/api/v1/me/device-access").json["data"]["ip_address"] is None
     assert "Public IP:</strong> Unavailable" in app.extensions["email_provider"].messages[-1]["html"]
 
@@ -169,6 +178,32 @@ def test_ip_diagnostics_logs_only_numeric_network_evidence(app, caplog):
     assert '"X-Real-IP": false' in caplog.text
     assert '"CF-Connecting-IP": false' in caplog.text
     assert "never-log-this" not in caplog.text and "injected-secret" not in caplog.text
+
+
+def test_production_proxy_diagnostics_capture_normalized_chain_without_header_secrets(caplog):
+    from app.middleware.client_ip import log_ip_capture
+    app = Flask(__name__)
+    app.config.update(TRUSTED_PROXY_IPS="172.16.5.5,172.16.5.1", TRUSTED_PROXY_HOPS=2,
+                      TRUSTED_PROXY_PROTO_HOPS=1)
+    app.wsgi_app = TrustedProxyFix(app.wsgi_app, app.config)
+
+    @app.get("/")
+    def inspect():
+        log_ip_capture(stored=False, stage="test")
+        return {"ip": get_client_ip()}
+
+    with caplog.at_level("INFO"):
+        response = app.test_client().get("/", environ_overrides={"REMOTE_ADDR": "172.16.5.5"}, headers={
+            "X-Forwarded-For": "secret-in-untrusted-prefix, 8.8.8.8, 172.16.5.1",
+            "X-Real-IP": "172.16.5.1", "CF-Connecting-IP": "do-not-log-cf-header",
+            "Authorization": "do-not-log-authorization"})
+    assert response.json["ip"] == "8.8.8.8"
+    assert '"request_remote_addr": "8.8.8.8"' in caplog.text
+    assert '"access_route": ["8.8.8.8", "172.16.5.1"]' in caplog.text
+    assert '"forwarded_for": [null, "8.8.8.8", "172.16.5.1"]' in caplog.text
+    assert '"cf_connecting_ip": null' in caplog.text
+    assert not any(secret in caplog.text for secret in
+                   ("secret-in-untrusted-prefix", "do-not-log-cf-header", "do-not-log-authorization"))
 
 
 def test_localhost_login_does_not_invent_a_public_ip(app, caplog):
