@@ -29,6 +29,23 @@ def normalize_address(value: Any, *, address_id: str | None = None, active: bool
     return row
 
 
+def normalize_shipping_addresses(values: Any, default_address_id: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """Normalize a customer's shipping collection and return its default ID.
+
+    An explicit empty list is meaningful: it represents a customer with no
+    shipping addresses and must not fall back to the billing address.
+    """
+    rows = [normalize_address(row) for row in (values if isinstance(values, list) else []) if isinstance(row, dict)]
+    active_rows = [row for row in rows if row.get("active")]
+    requested_id = str(default_address_id or "").strip()
+    selected = next((row for row in active_rows if str(row.get("id")) == requested_id), None)
+    selected = selected or next((row for row in active_rows if row.get("is_default")), None)
+    selected = selected or (active_rows[0] if active_rows else None)
+    for row in rows:
+        row["is_default"] = row is selected
+    return rows, str(selected["id"]) if selected else None
+
+
 def legacy_billing_address(customer: dict[str, Any]) -> dict[str, Any]:
     existing = customer.get("billing_address_record")
     if isinstance(existing, dict):
@@ -44,29 +61,31 @@ def legacy_billing_address(customer: dict[str, Any]) -> dict[str, Any]:
 
 def customer_shipping_addresses(customer: dict[str, Any]) -> list[dict[str, Any]]:
     rows = customer.get("shipping_addresses")
-    if isinstance(rows, list) and rows:
-        normalized = [normalize_address(row) for row in rows if isinstance(row, dict)]
+    if isinstance(rows, list):
+        normalized, _ = normalize_shipping_addresses(rows, customer.get("default_shipping_address_id"))
     else:
         text = str(customer.get("shipping_address") or customer.get("address") or "").strip()
         if not text:
             return []
-        normalized = [normalize_address({
+        legacy = normalize_address({
             "id": "shipping-legacy", "label": "Primary shipping", "company_name": customer.get("name") or customer.get("company_name"),
             "recipient_name": customer.get("contact_name"), "address_line_1": text,
             "city": customer.get("city"), "state": customer.get("state"), "postal_code": customer.get("postal_code"),
             "country_code": customer.get("country_code"), "country_name": customer.get("country_name") or customer.get("country"),
             "active": True, "is_default": True,
-        })]
-    active_defaults = [row for row in normalized if row["active"] and row["is_default"]]
-    if len(active_defaults) != 1:
-        first_active = next((row for row in normalized if row["active"]), None)
-        for row in normalized:
-            row["is_default"] = row is first_active
+        })
+        normalized, _ = normalize_shipping_addresses([legacy])
     return normalized
 
 
 def customer_address_view(customer: dict[str, Any]) -> dict[str, Any]:
+    shipping_addresses = customer_shipping_addresses(customer)
+    default_shipping_address_id = next(
+        (str(row["id"]) for row in shipping_addresses if row.get("active") and row.get("is_default")),
+        None,
+    )
     return {
         "billing_address_record": legacy_billing_address(customer),
-        "shipping_addresses": customer_shipping_addresses(customer),
+        "shipping_addresses": shipping_addresses,
+        "default_shipping_address_id": default_shipping_address_id,
     }

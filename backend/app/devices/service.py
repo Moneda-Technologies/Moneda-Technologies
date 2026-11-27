@@ -45,11 +45,17 @@ def _append_history(device: dict[str, Any], entry: dict[str, Any]) -> list[dict[
     return [*list(device.get("device_history") or []), entry]
 
 
+def device_approval_exempt(user: dict[str, Any]) -> bool:
+    """Use the authenticated server-side role, never request role values."""
+    return str(user.get("role_id") or "") in {"admin", "superadmin"}
+
+
 def policy_for(user: dict[str, Any]) -> str:
-    # An active Superadmin is the recovery authority and must never be locked
-    # out by the device approval workflow. This is enforced server-side and
+    # Admin and Superadmin bypass only the device approval workflow.
+    # Account activation is checked by authentication before this policy.
+    # This is enforced server-side and
     # cannot be changed by frontend state or a user-supplied policy value.
-    if str(user.get("role_id") or "") == "superadmin":
+    if device_approval_exempt(user):
         return "any_authorized_device"
     default = current_app.config.get("DEVICE_ACCESS_MODE", "approved_devices_only")
     configured = str(user.get("device_access_mode") or default)
@@ -209,6 +215,12 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
         token_hash = _token_hash(token)
         g.device_cookie_value = token
         existing = None
+    if existing and device_approval_exempt(user):
+        # Resolve legacy pending records before any approval or notification.
+        approved = {"device_status": APPROVED, "approval_state": APPROVAL_APPROVED,
+                    "approval_required": False, "approved_at": now}
+        store.update_one("devices", {"_id": existing["_id"]}, approved)
+        existing = {**existing, **approved}
     if existing:
         if existing.get("device_status") != REVOKED:
             store.update_one("devices", {"_id": existing["_id"]}, {

@@ -1,8 +1,43 @@
 from werkzeug.security import generate_password_hash
 import re
+import pytest
 
 from app.devices.service import _notify_superadmins
 from auth_helpers import complete_password_otp_login
+
+
+@pytest.mark.parametrize("role", ["admin", "superadmin", "manager", "user"])
+@pytest.mark.parametrize("recognized", [False, True])
+def test_role_device_approval_policy(app, role, recognized):
+    store = _pending_app(app)
+    store.update_one("users", {"_id": "device-user"}, {
+        "role_id": role, "device_access_mode": "approved_devices_only",
+    })
+    client = app.test_client()
+    if recognized:
+        complete_password_otp_login(app, client, "device-user", "Secure123")
+        device = store.find_one("devices", {"user_id": "device-user"})
+        store.update_one("devices", {"_id": device["_id"]}, {"device_status": "approved"})
+    before = store.list("login_approvals", {}, limit=1000)[1]
+    emails_before = len([m for m in app.extensions["email_provider"].messages
+                         if m["subject"] == "New Moneda device approval required"])
+    _, response = complete_password_otp_login(app, client, "device-user", "Secure123")
+    exempt = role in {"admin", "superadmin"}
+    assert response.json["data"]["application_access"] is (exempt or recognized)
+    if exempt:
+        assert store.list("login_approvals", {}, limit=1000)[1] == before == 0
+        assert len([m for m in app.extensions["email_provider"].messages
+                    if m["subject"] == "New Moneda device approval required"]) == emails_before == 0
+
+
+@pytest.mark.parametrize("role", ["admin", "superadmin"])
+def test_inactive_privileged_login_blocked(app, role):
+    store = _pending_app(app)
+    store.update_one("users", {"_id": "device-user"}, {"role_id": role, "active": False})
+    client = app.test_client()
+    response = client.post("/api/v1/auth/login", json={"identifier": "device-user", "password": "Secure123"})
+    assert response.status_code == 401
+    assert store.find_one("devices", {"user_id": "device-user"}) is None
 
 
 def _pending_app(app):

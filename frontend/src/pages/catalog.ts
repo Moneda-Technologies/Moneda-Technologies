@@ -8,7 +8,7 @@ import { BLANKET_DIMENSION_ASSETS } from "../config/blanketDimensionAssets";
 import { BLANKET_MAX_DISCOUNT_PERCENT } from "../config/businessConfig";
 import { appStore } from "../state/store";
 import type { CartItem, CatalogOption, Currency, PriceLine, Product } from "../types/domain";
-import { emptyState, escapeHtml, formatMoney, skeleton } from "../utils/dom";
+import { emptyState, escapeHtml, formatMoney, formatMoneyWithReference, skeleton } from "../utils/dom";
 
 const familyCopy: Record<string, { icon: string; label: string; detail: string }> = {
   blankets: { icon: "rectangle-horizontal", label: "Printing Blankets", detail: "Select a blanket group, product, thickness, dimensions and format." },
@@ -94,6 +94,21 @@ function familyCards(families: CatalogOption[], orderId?: string): string {
   }).join("")}</div>`;
 }
 
+function normalizeFamilyOptions(payload: unknown): CatalogOption[] {
+  const rows = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === "object"
+      ? ((payload as { items?: unknown[]; families?: unknown[] }).items ?? (payload as { families?: unknown[] }).families ?? [])
+      : [];
+  return rows.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const value = row as { id?: unknown; _id?: unknown; name?: unknown };
+    const id = String(value.id ?? value._id ?? "").trim();
+    const name = String(value.name ?? "").trim();
+    return id && name ? [{ id, name }] : [];
+  });
+}
+
 function configurationField(label: string, control: string, helper = "", attrs = "", className = ""): string {
   return `<label class="configuration-field${className ? ` ${className}` : ""}"${attrs ? ` ${attrs}` : ""}><span class="field-label">${label}</span><span class="field-control">${control}</span><small class="field-helper">${helper}</small></label>`;
 }
@@ -165,7 +180,7 @@ function barSelectionControl(name: string, value: unknown, fallback: string, bar
       ? `EUR master · ${formatMoney(price, "EUR")} / ${bar.unit || "bar"}`
       : disabled ? "Price unavailable" : "";
     const secondary = [bar.sku ? `SKU: ${bar.sku}` : "", priceText].filter(Boolean).join(" · ");
-    return `<button type="button" class="bar-option${disabled ? " is-disabled" : ""}" role="option" data-bar-option data-value="${escapeHtml(bar.id)}" data-label="${escapeHtml(label)}" data-search="${escapeHtml([label, bar.sku, bar.material].filter(Boolean).join(" "))}"${disabled ? " disabled aria-disabled=\"true\"" : ""}><span class="bar-option-copy"><strong>${escapeHtml(label)}</strong>${secondary ? `<small>${escapeHtml(secondary)}</small>` : ""}</span><i data-lucide="check" aria-hidden="true"></i></button>`;
+    return `<button type="button" class="bar-option${disabled ? " is-disabled" : ""}" role="option" data-bar-option data-bar-available="${disabled ? "false" : "true"}" data-value="${escapeHtml(bar.id)}" data-label="${escapeHtml(label)}" data-search="${escapeHtml([label, bar.sku, bar.material].filter(Boolean).join(" "))}"${disabled ? " disabled aria-disabled=\"true\"" : ""}><span class="bar-option-copy"><strong>${escapeHtml(label)}</strong>${secondary ? `<small>${escapeHtml(secondary)}</small>` : ""}</span><i data-lucide="check" aria-hidden="true"></i></button>`;
   }).join("")}`).join("");
   return `<span class="bar-combobox-field" data-bar-combobox data-bar-field="${escapeHtml(name)}"><span class="bar-combobox-control"><input type="text" data-bar-input role="combobox" aria-autocomplete="list" aria-controls="${menuId}" aria-expanded="false" value="${escapeHtml(selectedLabel)}" placeholder="Search or select bar / article" autocomplete="off"><i data-lucide="chevron-down" aria-hidden="true"></i></span><input type="hidden" name="${escapeHtml(name)}" data-bar-value value="${escapeHtml(selectedId)}"><div id="${menuId}" class="bar-search-results" data-bar-results role="listbox" hidden>${options}<p class="bar-option-empty" data-bar-empty hidden>No bar options available</p></div></span>`;
 }
@@ -201,7 +216,7 @@ function blanketFields(product: Product, initial: Config): string {
   const width = configurationField("Across / Width (mm)", `<input name="width" data-no-wheel-step type="number" min="0.001" step="any" value="${valueAttr(initial.width)}" placeholder="Enter across / width" list="standard-widths" required>${blanketDimensionVisual("across")}<datalist id="standard-widths">${widths.map((value) => `<option value="${value}"></option>`).join("")}</datalist>`, widths.length ? `Standard: ${widths.join(", ")} mm` : "Custom width", "", "blanket-dimension-field");
   const length = configurationField("Around / Length (mm)", `<input name="length" data-no-wheel-step type="number" min="0.001" step="any" value="${valueAttr(initial.length)}" placeholder="Enter around / length" required>${blanketDimensionVisual("around")}`, "Roll circumference / travel length", "", "blanket-dimension-field");
   const format = configurationField("Format", `<select name="format_type" required>${formats.map((value) => `<option value="${value}" ${selected(initialFormat, value)}>${value === "bar_format" ? "Bar Format" : "Cut Format"}</option>`).join("")}</select>`);
-  const barFields = `<div class="form-grid bar-fields" ${initialFormat === "bar_format" ? "" : "hidden"}><label class="bar-selection-field"><span class="field-label">Bar 1</span><span class="field-control">${barSelectionControl("bar_1_id", initial.bar_1_id, defaults[0], bars)}</span></label><label class="check-row different-second-bar"><input name="use_second_bar" type="checkbox" ${initialUseSecondBar ? "checked" : ""}><span>Different second bar</span></label><label class="bar-selection-field second-bar-field" ${initialUseSecondBar ? "" : "hidden"}><span class="field-label">Bar 2</span><span class="field-control">${barSelectionControl("bar_2_id", initial.bar_2_id, defaults[1], bars)}</span></label></div>`;
+  const barFields = `<div class="bar-fields" ${initialFormat === "bar_format" ? "" : "hidden"}><div class="bar-selection-grid"><label class="bar-selection-field"><span class="field-label">Bar 1</span><span class="field-control">${barSelectionControl("bar_1_id", initial.bar_1_id, defaults[0], bars)}</span></label><label class="bar-selection-field second-bar-field"><span class="field-label">Bar 2</span><span class="field-control">${barSelectionControl("bar_2_id", initial.bar_2_id, defaults[1], bars)}</span></label></div><label class="check-row different-second-bar"><input name="use_second_bar" type="checkbox" ${initialUseSecondBar ? "checked" : ""}><span>Different second bar</span></label></div>`;
   return `<div class="configuration-grid">${machineField(initial)}${dimensionUnit}${thickness}${width}${length}${format}</div>${barFields}`;
 }
 
@@ -265,7 +280,7 @@ function configurationFromForm(product: Product, form: HTMLFormElement): Record<
   return result;
 }
 
-function roundDisplay(value: number): number { return Number(value.toFixed(2)); }
+function roundDisplay(value: number, fractionDigits = 2): number { return Number(value.toFixed(fractionDigits)); }
 
 function lineForDisplay(line: PriceLine, currency: Currency, rates: Record<string, number> | null): PriceLine {
   const masterUnit = Number(line.master_unit_price ?? line.master_price_eur ?? 0);
@@ -316,6 +331,15 @@ function lineForDisplay(line: PriceLine, currency: Currency, rates: Record<strin
   };
 }
 
+function displayAmountForLine(masterAmount: number, line: PriceLine, fractionDigits = 2): number | undefined {
+  const amount = Number(masterAmount);
+  if (!Number.isFinite(amount)) return undefined;
+  const currency = line.display_currency ?? line.currency;
+  if (currency === "EUR") return roundDisplay(amount, fractionDigits);
+  const rate = Number(line.exchange_rate);
+  return rate > 0 ? roundDisplay(amount * rate, fractionDigits) : undefined;
+}
+
 function priceListDate(value?: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? "");
   if (!match) return "—";
@@ -331,9 +355,10 @@ function mpackSummaryPlaceholder(product: Product, form?: HTMLFormElement): stri
   return `<div class="live-price-head"><span><i data-lucide="list-checks"></i>Underpacking</span></div><p class="configuration-summary-title">Selected configuration</p><div class="live-price-rows configuration-summary-rows"><div><span>Manufacturer</span><strong>${value("manufacturer")}</strong></div><div><span>Machine model</span><strong>${value("machine_model")}</strong></div><div><span>Size</span><strong>${size}</strong></div><div><span>Thickness</span><strong>${thickness}</strong></div></div><p class="rate-caption">Complete the configuration to load the server-calculated EUR pricing.</p>`;
 }
 
-function formatSheetPrice(amount: number): string {
-  return new Intl.NumberFormat("en-IE", {
-    style: "currency", currency: "EUR", minimumFractionDigits: 3, maximumFractionDigits: 3,
+function formatSheetPrice(amount: number, currency = "EUR"): string {
+  const locale = currency === "INR" ? "en-IN" : currency === "EUR" ? "en-IE" : "en-US";
+  return new Intl.NumberFormat(locale, {
+    style: "currency", currency, minimumFractionDigits: 3, maximumFractionDigits: 3,
   }).format(amount || 0);
 }
 
@@ -344,49 +369,52 @@ function pricingMarkup(line: PriceLine, _rate: { provider: string; provider_sour
   const masterTotalEur = line.master_final_total ?? line.master_total ?? 0;
   const discountPercent = Number(line.discount_percent ?? 0);
   const hasDiscount = Number.isFinite(discountPercent) && discountPercent > 0;
-  const displayTotal = line.display_final_total ?? line.display_total;
-  const adjustmentRows = line.adjustments.map((item) => `<div><span>${escapeHtml(item.label)}${item.quantity ? ` × ${item.quantity}` : ""}</span><strong>${formatMoney(item.amount_master, "EUR")}</strong></div>`).join("");
-  const reference = displayCurrency !== "EUR"
-    ? `<div class="live-price-reference"><span>${escapeHtml(displayCurrency)} reference</span><strong>${displayTotal === undefined ? "Unavailable" : formatMoney(displayTotal, displayCurrency)}</strong></div>`
-    : "";
+  const displayMoney = (masterAmount: number, fractionDigits = 2): string => formatMoneyWithReference(
+    masterAmount,
+    displayAmountForLine(masterAmount, line, fractionDigits),
+    displayCurrency,
+    fractionDigits === 3 ? formatSheetPrice : formatMoney,
+  );
+  const adjustmentRows = line.adjustments.map((item) => `<div><span>${escapeHtml(item.label)}${item.quantity ? ` × ${item.quantity}` : ""}</span><strong>${displayMoney(Number(item.amount_master || 0))}</strong></div>`).join("");
   const configuration = line.configuration ?? {};
   const isBlanket = line.commercial_unit === "pc";
   const isBarFormat = isBlanket && configuration.format_type === "bar_format";
   const barAdjustments = line.adjustments.filter((item) => item.type === "barring");
-  const dimensionRows = isBarFormat
+  const dimensionRows = isBlanket
     ? `${configuration.length !== undefined ? `<div><span>Length</span><strong>${escapeHtml(String(configuration.length))} ${escapeHtml(String(configuration.dimension_unit ?? "mm"))}</strong></div>` : ""}${configuration.width !== undefined ? `<div><span>Width</span><strong>${escapeHtml(String(configuration.width))} ${escapeHtml(String(configuration.dimension_unit ?? "mm"))}</strong></div>` : ""}`
     : "";
-  const barType = barAdjustments.length
+  const barPrice = barAdjustments.reduce((sum, item) => sum + Number(item.amount_master || 0), 0);
+  const barRows = isBarFormat && barAdjustments.length
     ? (() => {
       const parts = barAdjustments.map((item) => ({
         name: String(item.label || "Bar").replace(/\s+bar\s*$/i, "").trim(),
+        articleNo: String(item.article_no ?? "").trim(),
         quantity: Number(item.quantity ?? 1),
       }));
       const sameType = parts.length === 1 && parts[0].quantity > 1;
-      return sameType ? `${parts[0].name} bar ×${parts[0].quantity}` : parts.map((part) => part.name).join(" + ");
+      const typeRows = sameType
+        ? `<div><span>Bar Type</span><strong>${escapeHtml(`${parts[0].name} bar ×${parts[0].quantity}`)}</strong></div>`
+        : parts.map((part, index) => `<div><span>Bar ${index + 1}</span><strong>${escapeHtml(`${part.name}${part.articleNo ? ` · Art. ${part.articleNo}` : ""}`)}</strong></div>`).join("");
+      return `${typeRows}<div><span>Bar price</span><strong>${displayMoney(barPrice)}</strong></div>`;
     })()
-    : "—";
-  const barPrice = barAdjustments.reduce((sum, item) => sum + Number(item.amount_master || 0), 0);
-  const barRows = isBarFormat && barAdjustments.length
-    ? `<div><span>Bar Type</span><strong>${escapeHtml(barType)}</strong></div><div><span>Bar price</span><strong>${formatMoney(barPrice, "EUR")}</strong></div>`
     : "";
   const mpackRows = line.price_per_box_eur !== undefined
     ?
-    `<p class="configuration-summary-title">Selected configuration</p><div class="live-price-rows configuration-summary-rows"><div><span>Manufacturer</span><strong>${escapeHtml(String(configuration.manufacturer ?? "—"))}</strong></div><div><span>Machine model</span><strong>${escapeHtml(String(configuration.machine_model ?? "—"))}</strong></div><div><span>Size</span><strong>${Number(configuration.width_mm)} × ${Number(configuration.length_mm)} mm</strong></div><div><span>Thickness</span><strong>${Number(configuration.thickness_mm).toFixed(3)} mm (${Number(configuration.thickness_micron)} µ)</strong></div></div><div class="live-price-rows pricing-hierarchy"><div class="pricing-primary-row"><span>Price per sheet</span><strong>${formatSheetPrice(line.price_per_sheet_eur ?? 0)}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount</span><strong>${discountPercent}%</strong></div><div class="pricing-discounted-row"><span>Discounted price per sheet</span><strong>${line.discounted_price_per_sheet_eur === undefined ? "—" : formatSheetPrice(line.discounted_price_per_sheet_eur)}</strong></div>` : ""}<div><span>Sheets per box</span><strong>${line.sheets_per_box ?? "—"}</strong></div><div><span>Price per box</span><strong>${formatMoney(line.price_per_box_eur, "EUR")}</strong></div><div><span>Quantity</span><strong>${line.requested_quantity ?? line.quantity} Box</strong></div></div>`
+    `<p class="configuration-summary-title">Selected configuration</p><div class="live-price-rows configuration-summary-rows"><div><span>Manufacturer</span><strong>${escapeHtml(String(configuration.manufacturer ?? "—"))}</strong></div><div><span>Machine model</span><strong>${escapeHtml(String(configuration.machine_model ?? "—"))}</strong></div><div><span>Size</span><strong>${Number(configuration.width_mm)} × ${Number(configuration.length_mm)} mm</strong></div><div><span>Thickness</span><strong>${Number(configuration.thickness_mm).toFixed(3)} mm (${Number(configuration.thickness_micron)} µ)</strong></div></div><div class="live-price-rows pricing-hierarchy"><div class="pricing-primary-row"><span>Price per sheet</span><strong>${displayMoney(line.price_per_sheet_eur ?? 0, 3)}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount</span><strong>${discountPercent}%</strong></div><div class="pricing-discounted-row"><span>Discounted price per sheet</span><strong>${line.discounted_price_per_sheet_eur === undefined ? "—" : displayMoney(line.discounted_price_per_sheet_eur, 3)}</strong></div>` : ""}<div><span>Sheets per box</span><strong>${line.sheets_per_box ?? "—"}</strong></div><div><span>Price per box</span><strong>${displayMoney(line.price_per_box_eur)}</strong></div><div><span>Quantity</span><strong>${line.requested_quantity ?? line.quantity} Box</strong></div></div>`
     : "";
   const blanketRows = isBlanket
-    ? `<div class="live-price-rows pricing-hierarchy">${line.area_sqm !== undefined ? `<div><span>Area</span><strong>${line.area_sqm.toFixed(4)} m²</strong></div>` : ""}<div class="pricing-primary-row"><span>Price per Pc</span><strong>${formatMoney(line.master_unit_price, "EUR")}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount</span><strong>${discountPercent}%</strong></div><div class="pricing-discounted-row"><span>Discounted price per Pc</span><strong>${line.master_discounted_unit_price === undefined ? "—" : formatMoney(line.master_discounted_unit_price, "EUR")}</strong></div>` : ""}<div><span>Quantity</span><strong>${line.requested_quantity ?? line.quantity} Pc</strong></div></div>`
+    ? `<div class="live-price-rows pricing-hierarchy">${line.area_sqm !== undefined ? `<div><span>Area</span><strong>${line.area_sqm.toFixed(4)} m²</strong></div>` : ""}<div class="pricing-primary-row"><span>Price per Pc</span><strong>${displayMoney(line.master_unit_price)}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount</span><strong>${discountPercent}%</strong></div><div class="pricing-discounted-row"><span>Discounted price per Pc</span><strong>${line.master_discounted_unit_price === undefined ? "—" : displayMoney(line.master_discounted_unit_price)}</strong></div>` : ""}<div><span>Quantity</span><strong>${line.requested_quantity ?? line.quantity} Pc</strong></div></div>`
     : "";
   const validity = line.price_list?.valid_from && line.price_list?.valid_until
     ? `<p class="rate-caption">Price list: ${priceListDate(line.price_list.valid_from)} – ${priceListDate(line.price_list.valid_until)}</p>`
     : "";
-  const barBreakdownMarkup = isBarFormat
+  const barBreakdownMarkup = isBlanket && (dimensionRows || barRows)
     ? `<div class="live-price-rows pricing-breakdown-rows">${dimensionRows}${barRows}</div>`
     : "";
   const standardRows = !mpackRows && !isBlanket
-    ? `<div class="live-price-rows">${line.area_sqm !== undefined ? `<div><span>Area</span><strong>${line.area_sqm.toFixed(4)} m²</strong></div>` : ""}${adjustmentRows}<div><span>Subtotal</span><strong>${formatMoney(masterSubtotal, "EUR")}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount ${discountPercent}%</span><strong>- ${formatMoney(masterDiscount, "EUR")}</strong></div>` : ""}</div>`
+    ? `<div class="live-price-rows">${line.area_sqm !== undefined ? `<div><span>Area</span><strong>${line.area_sqm.toFixed(4)} m²</strong></div>` : ""}${adjustmentRows}<div><span>Subtotal</span><strong>${displayMoney(masterSubtotal)}</strong></div>${hasDiscount ? `<div class="pricing-discount-row"><span>Discount ${discountPercent}%</span><strong>- ${displayMoney(masterDiscount)}</strong></div>` : ""}</div>`
     : "";
-  return `<div class="live-price-head"><span><i data-lucide="shield-check"></i>${mpackRows ? "Configuration & Pricing" : "Pricing Summary"}</span></div>${mpackRows}${barBreakdownMarkup}${blanketRows}${standardRows}<div class="live-price-total"><span>Total</span><strong>${formatMoney(masterTotalEur, "EUR")}</strong></div>${reference}${validity}`;
+  return `<div class="live-price-head"><span><i data-lucide="shield-check"></i>${mpackRows ? "Configuration & Pricing" : "Pricing Summary"}</span></div>${mpackRows}${barBreakdownMarkup}${blanketRows}${standardRows}<div class="live-price-total"><span>Total</span><strong>${displayMoney(masterTotalEur)}</strong></div>${validity}`;
 }
 
 function discountOptions(product: Product, initialDiscount = 0): string {
@@ -612,11 +640,35 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
     addSucceeded = false;
     resetSubmitLabel();
   };
+  const updateSecondBarOptions = () => {
+    const firstValue = form.querySelector<HTMLInputElement>('[data-bar-value][name="bar_1_id"]')?.value ?? "";
+    const useSecond = form.querySelector<HTMLInputElement>("[name=use_second_bar]")?.checked === true;
+    form.querySelectorAll<HTMLButtonElement>('[data-bar-combobox][data-bar-field="bar_2_id"] [data-bar-option]').forEach((option) => {
+      const unavailable = option.dataset.barAvailable !== "true";
+      const duplicate = useSecond && Boolean(firstValue) && option.dataset.value === firstValue;
+      option.disabled = unavailable || duplicate;
+      option.classList.toggle("is-disabled", option.disabled);
+      option.setAttribute("aria-disabled", String(option.disabled));
+    });
+  };
   const toggleBars = () => {
     const barFields = form.querySelector<HTMLElement>(".bar-fields");
     const barFormat = form.querySelector<HTMLSelectElement>("[name=format_type]")?.value === "bar_format";
     if (barFields) barFields.hidden = !barFormat;
     const useSecond = form.querySelector<HTMLInputElement>("[name=use_second_bar]")?.checked === true;
+    if (barFormat && !useSecond) {
+      const first = form.querySelector<HTMLElement>('[data-bar-combobox][data-bar-field="bar_1_id"]');
+      const second = form.querySelector<HTMLElement>('[data-bar-combobox][data-bar-field="bar_2_id"]');
+      const firstInput = first?.querySelector<HTMLInputElement>("[data-bar-input]");
+      const firstValue = first?.querySelector<HTMLInputElement>("[data-bar-value]");
+      const secondInput = second?.querySelector<HTMLInputElement>("[data-bar-input]");
+      const secondValue = second?.querySelector<HTMLInputElement>("[data-bar-value]");
+      if (firstInput && firstValue && secondInput && secondValue) {
+        secondInput.value = firstInput.value;
+        secondValue.value = firstValue.value;
+      }
+    }
+    updateSecondBarOptions();
     barFields?.querySelectorAll<HTMLInputElement>("[data-bar-input]").forEach((input) => {
       const second = input.closest<HTMLElement>("[data-bar-combobox]")?.dataset.barField === "bar_2_id";
       input.required = barFormat && (!second || useSecond);
@@ -625,7 +677,7 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
       if (valueInput) valueInput.disabled = input.disabled;
     });
     const secondBar = form.querySelector<HTMLElement>(".second-bar-field");
-    if (secondBar) secondBar.hidden = !barFormat || !useSecond;
+    if (secondBar) secondBar.hidden = !barFormat;
     const machineInput = form.querySelector<HTMLInputElement>("[data-blanket-machine]");
     const machineHint = form.querySelector<HTMLElement>("[data-machine-required-copy]");
     if (machineInput && product.category_id === "blankets") {
@@ -723,6 +775,7 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
       const rawQuery = input.value.trim().toLowerCase();
       const selectedLabel = selectedOption?.dataset.label?.trim().toLowerCase();
       const query = selectedLabel && rawQuery === selectedLabel ? "" : rawQuery;
+      updateSecondBarOptions();
       const matching = optionButtons().filter((option) => !query || `${option.dataset.search ?? ""} ${option.dataset.label ?? ""}`.toLowerCase().includes(query));
       const selectable = matching.filter((option) => !option.disabled);
       optionButtons().forEach((option) => {
@@ -744,8 +797,9 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
     const select = (option: HTMLButtonElement) => {
       input.value = option.dataset.label ?? ""; 
       valueInput.value = option.dataset.value ?? "";
-      setValidity();
+      if (combo.dataset.barField === "bar_1_id" && form.querySelector<HTMLInputElement>("[name=use_second_bar]")?.checked !== true) toggleBars();
       render(false);
+      setValidity();
       input.dispatchEvent(new Event("change", { bubbles: true }));
     };
     input.addEventListener("focus", () => render(true));
@@ -777,8 +831,8 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
       event.preventDefault();
       select(option);
     });
-    setValidity();
     render(false);
+    setValidity();
   };
   barComboboxes.forEach(bindBarCombobox);
   const closeBarDropdowns = (event: PointerEvent) => {
@@ -1084,7 +1138,14 @@ export async function catalogPage(selectedFamily = "", orderId?: string): Promis
   body.innerHTML = skeleton(5);
   try {
     if (!selectedFamily) {
-      const families = await catalogApi.families();
+      body.innerHTML = '<div class="notice"><i data-lucide="loader-circle"></i><div>Loading products…</div></div>';
+      refreshIcons(body);
+      const families = normalizeFamilyOptions(await catalogApi.families());
+      if (!families.length) {
+        body.innerHTML = emptyState("package-x", "No products are available for this customer.", "No active calculator product families are configured yet.");
+        refreshIcons(body);
+        return page;
+      }
       body.innerHTML = `<section class="calculator-welcome"><div class="calculator-customer-back"><a class="button button-secondary" href="/calculator" data-route="/calculator"><i data-lucide="arrow-left"></i>Back to Customer Selection</a></div><div class="workspace-steps"><span class="done"><b>1</b>Customer</span><i data-lucide="chevron-right"></i><span class="active"><b>2</b>Products</span><i data-lucide="chevron-right"></i><span><b>3</b>Configure</span><i data-lucide="chevron-right"></i><span><b>4</b>Quotation</span></div><div class="calculator-context"><div><span class="eyebrow">${orderId ? "Working Order" : "Quotation For"}</span><h2>${escapeHtml(customerCompany.name)}</h2><p>${orderId ? "Add or edit products in this working order." : "Choose one of the three active Moneda product families."}</p></div><div class="context-pills"><span><i data-lucide="building-2"></i>Customer: ${escapeHtml(customerCompany.name)}</span></div></div></section>${familyCards(families, orderId)}`;
       refreshIcons(page); return page;
     }
@@ -1133,7 +1194,10 @@ export async function catalogPage(selectedFamily = "", orderId?: string): Promis
       refreshIcons(host);
     });
   } catch (error) {
-    body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Calculator unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`;
+    body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Unable to load products.</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p><button type="button" class="button button-secondary" data-retry-products>Retry</button></div></div>`;
+    body.querySelector<HTMLButtonElement>("[data-retry-products]")?.addEventListener("click", () => {
+      void catalogPage(selectedFamily, orderId).then((nextPage) => { if (page.isConnected) page.replaceWith(nextPage); });
+    });
   }
   refreshIcons(page); return page;
 }

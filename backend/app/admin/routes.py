@@ -1350,6 +1350,22 @@ def create_user():
     )
 
 
+@bp.delete("/admin/users/<user_id>")
+@superadmin_required
+def permanently_delete_user(user_id: str):
+    from app.admin.user_deletion import delete_user, DeletionRejected
+    if (request.get_json(silent=True) or {}).get("confirmation") != "DELETE":
+        return failure("Explicit permanent deletion confirmation is required", status=422)
+    try:
+        delete_user(current_app.extensions["store"], user_id, str(current_user()["_id"]))
+    except DeletionRejected as exc:
+        return failure(str(exc), status=409)
+    except Exception:
+        current_app.logger.exception("Permanent user deletion transaction failed")
+        return failure("User deletion failed; no changes were committed", status=503)
+    return success({"deleted": True, "user_id": user_id})
+
+
 @bp.patch("/admin/users/<user_id>")
 @permission_required("users.update")
 def update_user(user_id: str):

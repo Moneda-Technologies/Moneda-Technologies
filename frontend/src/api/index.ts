@@ -187,6 +187,7 @@ export const financeApi = {
   createCreditNote: (value: unknown) => api<Record<string, unknown>>("/credit-notes", jsonBody(value)),
 };
 export const adminApi = {
+  deleteUser: (id: string) => api(`/admin/users/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ confirmation: "DELETE" }), headers: { "Content-Type": "application/json" } }),
   users: () => api<{ items: Record<string, unknown>[]; total: number; manager_options?: Record<string, unknown>[] }>("/admin/users"),
   relationships: (id: string) => api<Record<string, unknown>>(`/admin/users/${encodeURIComponent(id)}/relationships`),
   createUser: (value: unknown) => api<{ user: Record<string, unknown>; invitation: { email_sent: boolean; status: "sent" | "failed"; diagnostic_id: string; error_code?: string } }>("/admin/users", jsonBody(value)),

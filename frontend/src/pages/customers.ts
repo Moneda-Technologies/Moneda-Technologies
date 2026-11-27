@@ -15,6 +15,24 @@ import { beginCustomerContextChange, customerContextSignal, isCurrentCustomerCon
 const customerName = (customer: Customer) => customer.company_name ?? customer.name;
 let countryCataloguePromise: Promise<CountryMeta[]> | null = null;
 
+function customerTypeDefaultPriceListId(accountType: string): string {
+  return accountType === "DEALER" ? "underpacking-dealer" : accountType === "DISTRIBUTOR" ? "underpacking-distributor" : "";
+}
+
+function priceListName(priceLists: PriceListDefinition[], id: string): string {
+  return priceLists.find((list) => list._id === id)?.display_name ?? "";
+}
+
+function customerPricingDetailsMarkup(customer: Customer, priceLists: PriceListDefinition[]): string {
+  const accountType = customer.account_type ?? "";
+  const typeDefaultId = customerTypeDefaultPriceListId(accountType);
+  const typeDefaultName = priceListName(priceLists, typeDefaultId) || (accountType === "DEALER" ? "Underpacking — Dealer" : accountType === "DISTRIBUTOR" ? "Underpacking — Distributor" : "Unassigned");
+  const customerDefaultId = customer.default_price_list_id ?? "";
+  const customerDefaultName = priceListName(priceLists, customerDefaultId || typeDefaultId) || typeDefaultName;
+  const resolved = (category: string) => priceListName(priceLists, customer.category_price_list_ids?.[category] || customerDefaultId || typeDefaultId) || typeDefaultName;
+  return `<section class="panel customer-pricing-summary"><div class="section-title"><div><span class="eyebrow">Commercial settings</span><h2>Customer pricing</h2></div></div><div class="detail-grid"><div><span>Customer type default</span><strong>${escapeHtml(typeDefaultName)}</strong></div><div><span>Customer default price list</span><strong>${escapeHtml(customerDefaultName)}</strong><small>Used as the fallback price list for this customer.</small></div><div><span>Blankets price list</span><strong>${escapeHtml(resolved("blankets"))}</strong><small>${customer.category_price_list_ids?.blankets ? "Customer override" : "Inherited from customer default"}</small></div><div><span>Underpacking price list</span><strong>${escapeHtml(resolved("mpacks"))}</strong><small>${customer.category_price_list_ids?.mpacks ? "Customer override" : "Inherited from customer default"}</small></div></div></section>`;
+}
+
 async function loadCountryCatalogue(): Promise<CountryMeta[]> {
   if (!countryCataloguePromise) {
     countryCataloguePromise = customerApi.countries().then((result) => result.countries);
@@ -42,9 +60,18 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
   const incentiveVisibleToManagers = existing?.incentive_visible_to_managers === true;
   const incentiveVisibleToSalespersons = existing?.incentive_visible_to_salespersons === true;
   const billing = existing?.billing_address_record ?? {};
-  const shippingRows = existing?.shipping_addresses?.length ? existing.shipping_addresses : [{ id: "", label: "Primary shipping", address_line_1: "", city: "", state: "", postal_code: "", country_code: countryCode, country_name: countryName, active: true, is_default: true }];
   const shippingPriceListOptions = (selectedId?: string | null) => `<option value="">Use customer default</option>${priceLists.map((list) => `<option value="${escapeHtml(list._id)}" ${selectedId === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}`;
-  const shippingRowsMarkup = shippingRows.map((item, index) => `<div class="shipping-address-row" data-shipping-row data-address-id="${escapeHtml(String(item.id ?? ""))}" data-active="${item.active === false ? "false" : "true"}"><div class="shipping-address-row-head"><strong>Shipping address ${index + 1}</strong><button type="button" class="button button-quiet" data-remove-shipping>Remove</button></div><div class="customer-form-fields"><label>Label<input name="shipping_label_${index}" value="${escapeHtml(String(item.label ?? `Shipping address ${index + 1}`))}" placeholder="e.g. Mumbai warehouse"></label><label>Recipient / company<input name="shipping_recipient_${index}" value="${escapeHtml(String(item.recipient_name ?? item.company_name ?? ""))}" placeholder="Recipient or company"></label><label class="customer-form-field-wide">Address line 1<input name="shipping_line_1_${index}" value="${escapeHtml(String(item.address_line_1 ?? ""))}" placeholder="Address line 1"></label><label>Address line 2<input name="shipping_line_2_${index}" value="${escapeHtml(String(item.address_line_2 ?? ""))}" placeholder="Apartment, suite, etc."></label><label>City<input name="shipping_city_${index}" value="${escapeHtml(String(item.city ?? ""))}" placeholder="City"></label><label>State / region<input name="shipping_state_${index}" value="${escapeHtml(String(item.state ?? ""))}" placeholder="State"></label><label>Postal code<input name="shipping_postal_${index}" value="${escapeHtml(String(item.postal_code ?? ""))}" placeholder="Postal code"></label>${appStore.can("customer.pricing.update") ? `<label>Default price list override<select name="shipping_default_price_list_${index}">${shippingPriceListOptions(item.default_price_list_id)}</select></label><label>Blankets override<select name="shipping_blankets_price_list_${index}"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "blankets" || list._id === "blankets").map((list) => `<option value="${escapeHtml(list._id)}" ${item.category_price_list_ids?.blankets === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label><label>Underpacking override<select name="shipping_underpacking_price_list_${index}"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "mpacks" || list.category === "underpacking" || list._id.includes("underpacking")).map((list) => `<option value="${escapeHtml(list._id)}" ${item.category_price_list_ids?.underpacking === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label>` : ""}<label class="check-row"><input name="shipping_default" type="radio" value="${index}" ${item.is_default !== false && item.active !== false ? "checked" : ""}><span>Use as default shipping address</span></label></div></div>`).join("");
+  const shippingRowMarkup = (item: NonNullable<Customer["shipping_addresses"]>[number], index: number) => `<div class="shipping-address-row" data-shipping-row data-address-id="${escapeHtml(String(item.id ?? ""))}" data-active="${item.active === false ? "false" : "true"}" ${item.active === false ? "hidden" : ""}><div class="shipping-address-row-head"><strong>Shipping address ${index + 1}</strong><button type="button" class="button button-quiet" data-remove-shipping>Remove</button></div><div class="customer-form-fields"><label>Label<input name="shipping_label_${index}" value="${escapeHtml(String(item.label ?? `Shipping address ${index + 1}`))}" placeholder="e.g. Mumbai warehouse"></label><label>Recipient / company<input name="shipping_recipient_${index}" value="${escapeHtml(String(item.recipient_name ?? item.company_name ?? ""))}" placeholder="Recipient or company"></label><label class="customer-form-field-wide">Address line 1<input name="shipping_line_1_${index}" value="${escapeHtml(String(item.address_line_1 ?? ""))}" placeholder="Address line 1"></label><label>Address line 2<input name="shipping_line_2_${index}" value="${escapeHtml(String(item.address_line_2 ?? ""))}" placeholder="Apartment, suite, etc."></label><label>City<input name="shipping_city_${index}" value="${escapeHtml(String(item.city ?? ""))}" placeholder="City"></label><label>State / region<input name="shipping_state_${index}" value="${escapeHtml(String(item.state ?? ""))}" placeholder="State"></label><label>Postal code<input name="shipping_postal_${index}" value="${escapeHtml(String(item.postal_code ?? ""))}" placeholder="Postal code"></label>${appStore.can("customer.pricing.update") ? `<label>Default price list override<select name="shipping_default_price_list_${index}">${shippingPriceListOptions(item.default_price_list_id)}</select></label><label>Blankets override<select name="shipping_blankets_price_list_${index}"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "blankets" || list._id === "blankets").map((list) => `<option value="${escapeHtml(list._id)}" ${item.category_price_list_ids?.blankets === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label><label>Underpacking override<select name="shipping_underpacking_price_list_${index}"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "mpacks" || list.category === "underpacking" || list._id.includes("underpacking")).map((list) => `<option value="${escapeHtml(list._id)}" ${item.category_price_list_ids?.underpacking === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label>` : ""}<label class="check-row"><input name="shipping_default" type="radio" value="${index}" ${item.is_default !== false && item.active !== false ? "checked" : ""}><span>Use as default shipping address</span></label></div></div>`;
+  const shippingRows = Array.isArray(existing?.shipping_addresses) ? existing.shipping_addresses : [];
+  const shippingRowsMarkup = shippingRows.map(shippingRowMarkup).join("");
+  const shippingHasActiveRows = shippingRows.some((item) => item.active !== false);
+  const shippingEmptyMarkup = `<div class="shipping-address-empty" data-shipping-empty><strong>No shipping addresses added yet.</strong><span>Add a delivery destination to use for future quotations.</span></div>`;
+  const shippingTemplateMarkup = shippingRowMarkup({ id: "", label: "Primary shipping", address_line_1: "", city: "", state: "", postal_code: "", country_code: countryCode, country_name: countryName, active: true, is_default: true }, 0);
+  const customerTypeDefaultId = customerTypeDefaultPriceListId(accountType);
+  const customerTypeDefaultName = priceListName(priceLists, customerTypeDefaultId) || (accountType === "DEALER" ? "Underpacking — Dealer" : accountType === "DISTRIBUTOR" ? "Underpacking — Distributor" : "Select an account type");
+  const customerDefaultId = existing?.default_price_list_id ?? "";
+  const resolvedCustomerDefaultName = priceListName(priceLists, customerDefaultId || customerTypeDefaultId) || customerTypeDefaultName;
+  const resolvedFamilyPriceList = (category: string) => priceListName(priceLists, existing?.category_price_list_ids?.[category] || customerDefaultId || customerTypeDefaultId) || "Select an account type";
   const countryResultsId = `customer-country-results-${crypto.randomUUID()}`;
   const content = document.createElement("div");
   content.innerHTML = `<form class="stack-form customer-form customer-editor-form" id="customer-form" autocomplete="off">
@@ -76,7 +103,7 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
         </section>
         <section class="customer-form-card">
           <header class="customer-form-card-head"><span class="customer-form-card-icon"><i data-lucide="truck"></i></span><div><h3>Shipping Addresses</h3><p>Add delivery destinations and choose the default address for new quotations.</p></div></header>
-          <div class="customer-form-card-body shipping-address-list" data-shipping-address-list>${shippingRowsMarkup}<button type="button" class="button button-secondary" data-add-shipping><i data-lucide="plus"></i>Add shipping address</button></div>
+          <div class="customer-form-card-body shipping-address-list" data-shipping-address-list>${shippingHasActiveRows ? "" : shippingEmptyMarkup}${shippingRowsMarkup}<template data-shipping-template>${shippingTemplateMarkup}</template><button type="button" class="button button-secondary" data-add-shipping><i data-lucide="plus"></i>Add shipping address</button></div>
         </section>
       </div>
       <div class="customer-editor-column">
@@ -86,7 +113,7 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
             <label>Display currency *<select name="preferred_currency" required><option value="">Select display currency</option><option ${currency === "EUR" ? "selected" : ""}>EUR</option><option ${currency === "USD" ? "selected" : ""}>USD</option><option ${currency === "INR" ? "selected" : ""}>INR</option></select><small>Reference display only; quotations are always EUR.</small><small class="field-error" data-error-for="preferred_currency"></small></label>
             <label>Payment terms *<select name="payment_terms" required><option value="">Select payment terms</option>${PAYMENT_TERMS.map((item) => `<option value="${item}" ${item === payment ? "selected" : ""}>${item}</option>`).join("")}</select><small>Determines the Distributor or Dealer price list.</small><small class="field-error" data-error-for="payment_terms"></small></label>
             <label class="custom-payment-days customer-form-field-wide" ${payment === "Custom" ? "" : "hidden"}>Custom days *<input name="custom_payment_days" type="number" min="1" step="1" inputmode="numeric" placeholder="Days" value="${customDays}"><small class="field-error" data-error-for="custom_payment_days"></small></label>
-            ${appStore.can("customer.pricing.update") ? `<label class="customer-form-field-wide">Default price list<select name="default_price_list_id"><option value="">Use customer type default</option>${priceLists.map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.default_price_list_id === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select><small>Overrides the default list for this customer only.</small></label><label class="customer-form-field-wide">Blankets price list<select name="category_price_list_blankets"><option value="">Use default</option>${priceLists.filter((list) => list.category === "blankets" || list._id === "blankets").map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.category_price_list_ids?.blankets === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label><label class="customer-form-field-wide">Underpacking price list<select name="category_price_list_underpacking"><option value="">Use default</option>${priceLists.filter((list) => list.category === "underpacking" || list._id.includes("underpacking")).map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.category_price_list_ids?.underpacking === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select></label>` : ""}
+            ${appStore.can("customer.pricing.update") ? `<div class="notice compact customer-price-type-default" data-customer-type-default><strong>Customer type default</strong><span>${escapeHtml(customerTypeDefaultName)}</span></div><label class="customer-form-field-wide" data-customer-default-price-list>Customer default price list<select name="default_price_list_id"><option value="">Use customer type default</option>${priceLists.map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.default_price_list_id === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select><small data-customer-default-helper>Used as the fallback price list for this customer. Currently resolves to ${escapeHtml(resolvedCustomerDefaultName)}.</small></label><div class="customer-price-overrides-heading">Product-family overrides</div><label class="customer-form-field-wide" data-price-family="blankets">Blankets price list<select name="category_price_list_blankets"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "blankets" || list._id === "blankets").map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.category_price_list_ids?.blankets === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select><small data-price-resolution="blankets">Resolved price list: ${escapeHtml(resolvedFamilyPriceList("blankets"))}.</small></label><label class="customer-form-field-wide" data-price-family="mpacks">Underpacking price list<select name="category_price_list_underpacking"><option value="">Use customer default</option>${priceLists.filter((list) => list.category === "underpacking" || list._id.includes("underpacking")).map((list) => `<option value="${escapeHtml(list._id)}" ${existing?.category_price_list_ids?.underpacking === list._id ? "selected" : ""}>${escapeHtml(list.display_name)}</option>`).join("")}</select><small data-price-resolution="mpacks">Resolved price list: ${escapeHtml(resolvedFamilyPriceList("mpacks"))}.</small></label>` : ""}
           </div>
         </section>
         ${isSuperadmin ? `<section class="customer-form-card customer-incentive-card">
@@ -117,6 +144,30 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
   const incentiveToggle = form.elements.namedItem("have_to_give_incentive") as HTMLSelectElement | null;
   const incentiveFields = content.querySelector<HTMLElement>(".customer-incentive-fields");
   const shippingList = content.querySelector<HTMLElement>("[data-shipping-address-list]");
+  const accountTypeField = form.elements.namedItem("account_type") as HTMLSelectElement | null;
+  const customerDefaultField = form.elements.namedItem("default_price_list_id") as HTMLSelectElement | null;
+  const updatePriceListResolutionCopy = () => {
+    const typeDefaultId = customerTypeDefaultPriceListId(accountTypeField?.value ?? "");
+    const typeDefaultName = priceListName(priceLists, typeDefaultId) || (accountTypeField?.value === "DEALER" ? "Underpacking — Dealer" : accountTypeField?.value === "DISTRIBUTOR" ? "Underpacking — Distributor" : "Select an account type");
+    const customerDefaultId = customerDefaultField?.value ?? "";
+    const customerDefaultName = priceListName(priceLists, customerDefaultId || typeDefaultId) || typeDefaultName;
+    const typeDefaultValue = content.querySelector<HTMLElement>("[data-customer-type-default] span");
+    const customerDefaultHelper = content.querySelector<HTMLElement>("[data-customer-default-helper]");
+    if (typeDefaultValue) typeDefaultValue.textContent = typeDefaultName;
+    if (customerDefaultHelper) customerDefaultHelper.textContent = `Used as the fallback price list for this customer. Currently resolves to ${customerDefaultName}.`;
+    for (const category of ["blankets", "mpacks"]) {
+      const fieldName = category === "blankets" ? "category_price_list_blankets" : "category_price_list_underpacking";
+      const override = (form.elements.namedItem(fieldName) as HTMLSelectElement | null)?.value ?? "";
+      const resolved = priceListName(priceLists, override || customerDefaultId || typeDefaultId) || typeDefaultName;
+      const resolution = content.querySelector<HTMLElement>(`[data-price-resolution="${category}"]`);
+      if (resolution) resolution.textContent = `Resolved price list: ${resolved}.`;
+    }
+  };
+  accountTypeField?.addEventListener("change", updatePriceListResolutionCopy);
+  customerDefaultField?.addEventListener("change", updatePriceListResolutionCopy);
+  (form.elements.namedItem("category_price_list_blankets") as HTMLSelectElement | null)?.addEventListener("change", updatePriceListResolutionCopy);
+  (form.elements.namedItem("category_price_list_underpacking") as HTMLSelectElement | null)?.addEventListener("change", updatePriceListResolutionCopy);
+  updatePriceListResolutionCopy();
   let visibleCountries: CountryMeta[] = [];
   let highlightedIndex = -1;
   const selectedCountry = () => countries.find((country) => country.code === countryCodeField.value) ?? null;
@@ -223,22 +274,28 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
       }
       const activeDefault = shippingList.querySelector<HTMLInputElement>('[data-shipping-row]:not([hidden]) input[name="shipping_default"]:checked');
       if (!activeDefault) shippingList.querySelector<HTMLInputElement>('[data-shipping-row]:not([hidden]) input[name="shipping_default"]')?.click();
+      if (!shippingList.querySelector('[data-shipping-row]:not([hidden])') && !shippingList.querySelector("[data-shipping-empty]")) {
+        shippingList.insertAdjacentHTML("afterbegin", `<div class="shipping-address-empty" data-shipping-empty><strong>No shipping addresses added yet.</strong><span>Add a delivery destination to use for future quotations.</span></div>`);
+      }
       return;
     }
     const addButton = target.closest<HTMLButtonElement>("[data-add-shipping]");
     if (!addButton) return;
     event.preventDefault();
+    shippingList.querySelector("[data-shipping-empty]")?.remove();
     const source = shippingList.querySelector<HTMLElement>('[data-shipping-row]:not([hidden])');
-    if (!source) return;
-    const row = source.cloneNode(true) as HTMLElement;
+    const template = shippingList.querySelector<HTMLTemplateElement>("[data-shipping-template]");
+    const row = (source?.cloneNode(true) ?? template?.content.firstElementChild?.cloneNode(true)) as HTMLElement | undefined;
+    if (!row) return;
     const nextIndex = shippingList.querySelectorAll("[data-shipping-row]").length;
+    const hasActiveRows = Boolean(source);
     row.dataset.addressId = "";
     row.dataset.active = "true";
     row.hidden = false;
     row.querySelector("strong")!.textContent = `Shipping address ${nextIndex + 1}`;
     row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select").forEach((field) => {
       if (field instanceof HTMLInputElement && field.type === "radio") {
-        field.checked = false;
+        field.checked = !hasActiveRows;
         field.value = String(nextIndex);
         field.name = "shipping_default";
       } else if (field instanceof HTMLInputElement) {
@@ -490,6 +547,7 @@ export async function customerDetailPage(customerId: string): Promise<HTMLElemen
   body.innerHTML = skeleton(5);
   const load = async () => {
     const customer = await customerApi.get(customerId);
+    const priceLists = await priceListApi.list().then((result) => result.items.filter((item) => item.active !== false)).catch(() => [] as PriceListDefinition[]);
     // Keep the global customer context aligned with the detail route. This
     // updates the toolbar selector without changing cart, currency, or server
     // selection state.
@@ -500,6 +558,14 @@ export async function customerDetailPage(customerId: string): Promise<HTMLElemen
     const crmHref = `/crm?customer_id=${encodeURIComponent(customerId)}`;
     const accessMarkup = customer.access ? `<section class="panel customer-access-panel"><div class="section-title"><div><span class="eyebrow">Access & ownership</span><h2>Customer access</h2></div></div><div class="detail-grid"><div><span>Created by</span><strong>${escapeHtml(customer.access.created_by?.name ?? "Unknown")}</strong></div><div><span>Assigned users</span><strong>${customer.access.assigned_users?.length ?? 0}</strong></div></div>${customer.access.assigned_users?.length ? `<div class="customer-activity-list">${customer.access.assigned_users.map((member) => `<div><div><strong>${escapeHtml(member.name)}</strong><small>${escapeHtml(member.email ?? "")}</small></div></div>`).join("")}</div>` : '<p class="muted">No assigned users.</p>'}</section>` : "";
     body.innerHTML = `<div class="detail-layout"><section class="panel detail-hero"><div class="profile-avatar">${escapeHtml(name.slice(0, 2).toUpperCase())}</div><div><span class="eyebrow">Customer</span><h2>${escapeHtml(name)}</h2><p>${escapeHtml(customer.contact_name ?? "Primary contact not configured")}</p>${statusBadge(customer.status ?? "active")}</div><div class="detail-hero-actions"><a class="button button-secondary" href="${crmHref}" data-route="${crmHref}"><i data-lucide="chart-no-axes-combined"></i>View CRM</a><button class="button button-primary" id="edit-customer"><i data-lucide="pencil"></i>Edit customer</button></div></section><section class="panel customer-profile-panel"><div class="section-title"><div><span class="eyebrow">Contact & business information</span><h2>Customer profile</h2></div></div><div class="detail-grid"><div><span>Company name</span><strong>${escapeHtml(name)}</strong></div><div><span>Primary contact</span><strong>${escapeHtml(customer.contact_name ?? "—")}</strong></div><div><span>Email</span><strong>${escapeHtml(customer.email ?? "—")}</strong></div><div><span>Phone</span><strong>${escapeHtml(customer.phone ?? "—")}</strong></div><div><span>Region</span><strong>${escapeHtml(customer.region?.continent ?? customer.continent ?? "—")}</strong></div><div><span>Country</span><strong>${escapeHtml(customer.region?.country_name ?? customer.country_name ?? customer.country ?? "—")}</strong></div><div><span>Display currency</span><strong>${escapeHtml(customer.default_currency ?? customer.preferred_currency ?? "EUR")}</strong></div><div><span>Payment terms</span><strong>${escapeHtml(customer.payment_terms_display ?? customer.payment_terms ?? "—")}</strong></div><div class="detail-grid-wide"><span>Address</span><strong>${escapeHtml(customer.address ?? "—")}</strong></div></div></section>${accessMarkup}<section class="panel customer-history-panel"><div class="section-title"><div><span class="eyebrow">Related records</span><h2>Customer history</h2></div></div><div class="metric-grid compact-metrics"><a class="metric-card" href="/quotations?customer_id=${encodeURIComponent(customerId)}" data-route="/quotations?customer_id=${encodeURIComponent(customerId)}"><span>Quotations</span><strong>${related.quotations?.length ?? 0}</strong></a><a class="metric-card" href="/orders?customer_id=${encodeURIComponent(customerId)}" data-route="/orders?customer_id=${encodeURIComponent(customerId)}"><span>Orders</span><strong>${related.orders?.length ?? 0}</strong></a><a class="metric-card" href="${crmHref}" data-route="${crmHref}"><span>Leads</span><strong>${related.leads?.length ?? 0}</strong></a><a class="metric-card" href="${crmHref}" data-route="${crmHref}"><span>Opportunities</span><strong>${related.opportunities?.length ?? 0}</strong></a></div></section><section class="panel customer-activity-panel"><div class="section-title"><div><span class="eyebrow">CRM</span><h2>Sales activity</h2></div><a class="button button-quiet" href="${crmHref}" data-route="${crmHref}">Open pipeline<i data-lucide="arrow-up-right"></i></a></div>${leads.length ? `<div class="customer-activity-list">${leads.slice(0, 5).map((lead) => `<div><div><strong>${escapeHtml(String(lead.title ?? lead.notes ?? "Sales lead"))}</strong><small>${escapeHtml(String(lead.next_action ?? lead.follow_up_date ?? "No next action"))}</small></div>${statusBadge(String(lead.status ?? "Lead"))}</div>`).join("")}</div>` : '<p class="muted">No CRM activity yet.</p>'}</section></div>`;
+    const pricingSection = document.createElement("div");
+    pricingSection.innerHTML = customerPricingDetailsMarkup(customer, priceLists);
+    const pricingPanel = pricingSection.firstElementChild;
+    const pricingAnchor = body.querySelector(".customer-access-panel");
+    if (pricingPanel) {
+      if (pricingAnchor) pricingAnchor.before(pricingPanel);
+      else body.querySelector(".detail-layout")?.append(pricingPanel);
+    }
     const assetsPanel = document.createElement("section"); assetsPanel.className = "panel company-assets-panel"; assetsPanel.innerHTML = `<div class="section-title"><div><span class="eyebrow">Company</span><h2>Company assets</h2><p class="muted">Logos, visiting cards and company documents.</p></div><div class="company-assets-upload-actions"><button type="button" class="button button-secondary button-small" data-upload-logo><i data-lucide="image-plus"></i>Add logo</button><button type="button" class="button button-secondary button-small" data-upload-card><i data-lucide="contact"></i>Add visiting card</button><button type="button" class="button button-secondary button-small" data-upload-document><i data-lucide="upload"></i>Add document</button></div></div><div data-assets-list><span class="muted">Loading assets...</span></div>`; body.prepend(assetsPanel);
     const logoCircle = body.querySelector<HTMLElement>(".detail-hero .profile-avatar");
     body.querySelector<HTMLElement>(".detail-hero > div:nth-child(2)")?.classList.add("customer-detail-summary");

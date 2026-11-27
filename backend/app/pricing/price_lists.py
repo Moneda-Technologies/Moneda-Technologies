@@ -60,6 +60,11 @@ def price_list_by_id(store: Any, price_list_id: str | None) -> dict[str, Any] | 
     return next((row for row in list_price_lists(store, active_only=False) if row.get("_id") == price_list_id), None)
 
 
+def customer_type_default_price_list_id(customer: dict[str, Any]) -> str:
+    """Return the account-type fallback used before any customer override."""
+    return "underpacking-dealer" if pricing_client_type(customer) == "DEALER" else "underpacking-distributor"
+
+
 def resolve_effective_price_list(store: Any, customer: dict[str, Any], category_id: str,
                                  shipping_address_id: str | None = None) -> dict[str, Any]:
     shipping = next((row for row in customer.get("shipping_addresses", [])
@@ -80,10 +85,10 @@ def resolve_effective_price_list(store: Any, customer: dict[str, Any], category_
             return _resolved(definition, source, customer)
     account_type = str(customer.get("account_type") or "").upper()
     client_type = pricing_client_type(customer)
-    fallback_id = "underpacking-dealer" if client_type == "DEALER" else "underpacking-distributor"
-    if category_id == "blankets":
-        fallback_id = "blankets"
+    fallback_id = customer_type_default_price_list_id(customer)
     definition = price_list_by_id(store, fallback_id)
+    if not definition and category_id == "blankets":
+        definition = price_list_by_id(store, "blankets")
     if definition:
         return _resolved(definition, "client_type_fallback", customer)
     return {"price_list_id": None, "display_name": "EUR master pricing", "source": "global_fallback",

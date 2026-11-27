@@ -35,6 +35,18 @@ export function formatMoney(amount: number, currency = "EUR"): string {
   return new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 2 }).format(amount || 0);
 }
 
+export function formatMoneyWithReference(
+  masterAmount: number,
+  displayAmount: number | null | undefined,
+  displayCurrency = "EUR",
+  formatter: (amount: number, currency: string) => string = formatMoney,
+): string {
+  const primary = displayAmount == null ? "Unavailable" : formatter(displayAmount, displayCurrency);
+  return displayCurrency === "EUR"
+    ? primary
+    : `${primary} <span class="money-eur-reference">(EUR ${formatter(masterAmount, "EUR")})</span>`;
+}
+
 export function safeDate(value: unknown): Date | null {
   if (value instanceof Date) return Number.isFinite(value.getTime()) ? value : null;
   if (typeof value !== "string" && typeof value !== "number") return null;

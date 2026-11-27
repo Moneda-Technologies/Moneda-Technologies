@@ -12,7 +12,7 @@ from app.middleware.access import can_view_all_customers, customer_record, curre
 from app.services.audit import audit
 from app.customers.codes import available_customer_code, customer_code
 from app.customers.metadata import normalize_customer_profile, validation_message
-from app.customers.addresses import customer_address_view, customer_shipping_addresses, normalize_address
+from app.customers.addresses import customer_address_view, customer_shipping_addresses, normalize_address, normalize_shipping_addresses
 from app.services.business_logic import normalize_client_type, customer_account_type, validate_customer_incentive_config
 from app.customers.assets import persist_company_asset, _safe_filename
 from app.services.workdrive import WorkDriveError
@@ -201,7 +201,7 @@ FIELDS = {
     "notes", "status", "active", "continent", "country_code", "country_name", "region",
     "tax_profile", "custom_payment_days", "payment_terms_display",
     "client_type", "account_type",
-    "billing_address_record", "shipping_addresses", "default_price_list_id", "category_price_list_ids",
+    "billing_address_record", "shipping_addresses", "default_shipping_address_id", "default_price_list_id", "category_price_list_ids",
     "have_to_give_incentive", "incentive_bearer_name", "incentive_designation", "customer_incentive_percentage",
     "incentive_visible_to_managers", "incentive_visible_to_salespersons",
 }
@@ -376,7 +376,11 @@ def create_customer():
     if isinstance(payload.get("billing_address_record"), dict):
         payload["billing_address_record"] = normalize_address(payload["billing_address_record"], address_id="billing", active=True, is_default=True)
     if isinstance(payload.get("shipping_addresses"), list):
-        payload["shipping_addresses"] = [normalize_address(item) for item in payload["shipping_addresses"] if isinstance(item, dict)]
+        shipping_addresses, default_shipping_address_id = normalize_shipping_addresses(
+            payload["shipping_addresses"], payload.get("default_shipping_address_id"),
+        )
+        payload["shipping_addresses"] = shipping_addresses
+        payload["default_shipping_address_id"] = default_shipping_address_id
     name = str(payload.get("name") or payload.get("company_name") or "").strip()
     if not name:
         return failure("Customer company name is required", status=422)
@@ -461,7 +465,17 @@ def update_customer(customer_id: str):
     if isinstance(changes.get("billing_address_record"), dict):
         changes["billing_address_record"] = normalize_address(changes["billing_address_record"], address_id="billing", active=True, is_default=True)
     if isinstance(changes.get("shipping_addresses"), list):
-        changes["shipping_addresses"] = [normalize_address(item) for item in changes["shipping_addresses"] if isinstance(item, dict)]
+        shipping_addresses, default_shipping_address_id = normalize_shipping_addresses(
+            changes["shipping_addresses"], changes.get("default_shipping_address_id"),
+        )
+        changes["shipping_addresses"] = shipping_addresses
+        changes["default_shipping_address_id"] = default_shipping_address_id
+    elif "default_shipping_address_id" in changes:
+        shipping_addresses, default_shipping_address_id = normalize_shipping_addresses(
+            customer_shipping_addresses(existing), changes.get("default_shipping_address_id"),
+        )
+        changes["shipping_addresses"] = shipping_addresses
+        changes["default_shipping_address_id"] = default_shipping_address_id
     if "company_name" in changes and "name" not in changes:
         changes["name"] = str(changes["company_name"]).strip()
     if "name" in changes:
@@ -533,12 +547,14 @@ def create_shipping_address(customer_id: str):
     if not str(raw.get("address_line_1") or "").strip():
         return failure("Shipping address line 1 is required", status=422)
     rows = customer_shipping_addresses(customer)
-    row = normalize_address(raw, address_id=str(uuid4()), is_default=not any(item.get("active") for item in rows))
-    if row["is_default"]:
-        for item in rows:
-            item["is_default"] = False
-    rows.append(row)
-    store.update_one("customers", {"_id": customer_id}, {"shipping_addresses": rows})
+    rows.append(normalize_address(raw, address_id=str(uuid4())))
+    requested_default_id = rows[-1]["id"] if rows[-1].get("is_default") else None
+    rows, default_shipping_address_id = normalize_shipping_addresses(rows, requested_default_id)
+    row = next(item for item in rows if item["id"] == rows[-1]["id"])
+    store.update_one("customers", {"_id": customer_id}, {
+        "shipping_addresses": rows,
+        "default_shipping_address_id": default_shipping_address_id,
+    })
     audit("customer.shipping_address.create", "customer", customer_id, {"shipping_address_id": row["id"]})
     return success(row, "Shipping address created", 201)
 
@@ -561,11 +577,14 @@ def update_shipping_address(customer_id: str, address_id: str):
     if not str(merged.get("address_line_1") or "").strip():
         return failure("Shipping address line 1 is required", status=422)
     rows[index] = normalize_address(merged, address_id=address_id)
-    if rows[index]["is_default"]:
-        for idx, item in enumerate(rows):
-            if idx != index:
-                item["is_default"] = False
-    store.update_one("customers", {"_id": customer_id}, {"shipping_addresses": rows})
+    requested_default_id = raw.get("default_shipping_address_id")
+    if not requested_default_id and rows[index].get("is_default"):
+        requested_default_id = address_id
+    rows, default_shipping_address_id = normalize_shipping_addresses(rows, requested_default_id)
+    store.update_one("customers", {"_id": customer_id}, {
+        "shipping_addresses": rows,
+        "default_shipping_address_id": default_shipping_address_id,
+    })
     audit("customer.shipping_address.update", "customer", customer_id, {"shipping_address_id": address_id})
     return success(rows[index], "Shipping address updated")
 
@@ -585,10 +604,11 @@ def deactivate_shipping_address(customer_id: str, address_id: str):
         return failure("Shipping address not found", status=404)
     row["active"] = False
     row["is_default"] = False
-    next_active = next((item for item in rows if item.get("active")), None)
-    if next_active and not any(item.get("active") and item.get("is_default") for item in rows):
-        next_active["is_default"] = True
-    store.update_one("customers", {"_id": customer_id}, {"shipping_addresses": rows})
+    rows, default_shipping_address_id = normalize_shipping_addresses(rows)
+    store.update_one("customers", {"_id": customer_id}, {
+        "shipping_addresses": rows,
+        "default_shipping_address_id": default_shipping_address_id,
+    })
     audit("customer.shipping_address.deactivate", "customer", customer_id, {"shipping_address_id": address_id})
     return success(row, "Shipping address deactivated")
 

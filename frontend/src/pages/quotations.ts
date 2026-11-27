@@ -7,8 +7,8 @@ import { pageScaffold, statusBadge } from "../components/page";
 import { toast } from "../components/toast";
 import { appStore } from "../state/store";
 import { currentCustomerContextRevision, customerContextSignal, isCurrentCustomerContextRevision } from "../state/customer-context";
-import type { CartItem, PriceLine, Quotation } from "../types/domain";
-import { emptyState, escapeHtml, formatDate, formatMoney, skeleton } from "../utils/dom";
+import type { CartItem, Currency, PriceLine, Quotation } from "../types/domain";
+import { emptyState, escapeHtml, formatDate, formatMoney, formatMoneyWithReference, skeleton } from "../utils/dom";
 import { openCartItemEditor } from "./catalog";
 
 interface PreviewBundle { payload: Record<string, unknown>; document: Quotation }
@@ -249,10 +249,10 @@ function cartLine(item: CartItem, editableOrIndex: boolean | number = true): str
   const unit = commercialUnit(line, item);
   const unitText = unit === "box" ? "Box" : unit === "pc" ? "Pc" : unit;
   const displayCurrency = line.display_currency ?? line.currency;
-  const displayReference = displayCurrency !== "EUR"
-    ? `<span class="cart-reference">${escapeHtml(displayCurrency)} reference ${formatMoney(line.display_final_total ?? 0, displayCurrency)}</span>`
-    : "";
-  return `<article class="cart-line${editable ? " cart-line-editable" : " quotation-line-readonly"}"><div class="cart-icon"><i data-lucide="package"></i></div><div class="cart-product">${editable ? `<span class="article-label">Art. ${escapeHtml(line.article_no ?? item.product_id)}</span>` : ""}<strong>${escapeHtml(line.product_name)}</strong>${line.description ? `<span class="cart-product-description">${escapeHtml(line.description)}</span>` : ""}<span>${escapeHtml(configurationSummary(item))}</span><small>EUR Unit Price ${formatMoney(masterUnitPrice, "EUR")} / ${escapeHtml(unitText)}${discountText(line.discount_percent)}</small></div><div class="cart-qty"><small>Qty</small>${quantityMarkup(line, item)}</div><div class="cart-price"><small>EUR commercial</small><strong>${formatMoney(line.master_final_total ?? 0, "EUR")}</strong>${displayReference}</div>${editable ? `<div class="cart-actions"><button class="button button-quiet edit-cart" data-id="${escapeHtml(item._id)}"><i data-lucide="pencil"></i>Edit</button><button class="button button-quiet remove-cart" data-id="${escapeHtml(item._id)}"><i data-lucide="trash-2"></i>Delete</button></div>` : ""}</article>`;
+  const displayUnitPrice = line.display_unit_price ?? (displayCurrency === "EUR" ? masterUnitPrice : undefined);
+  const masterTotal = line.master_final_total ?? 0;
+  const displayTotal = line.display_final_total ?? (displayCurrency === "EUR" ? masterTotal : undefined);
+  return `<article class="cart-line${editable ? " cart-line-editable" : " quotation-line-readonly"}"><div class="cart-icon"><i data-lucide="package"></i></div><div class="cart-product">${editable ? `<span class="article-label">Art. ${escapeHtml(line.article_no ?? item.product_id)}</span>` : ""}<strong>${escapeHtml(line.product_name)}</strong>${line.description ? `<span class="cart-product-description">${escapeHtml(line.description)}</span>` : ""}<span>${escapeHtml(configurationSummary(item))}</span><small>${escapeHtml(displayCurrency)} Unit Price ${formatMoneyWithReference(masterUnitPrice, displayUnitPrice, displayCurrency)} / ${escapeHtml(unitText)}${discountText(line.discount_percent)}</small></div><div class="cart-qty"><small>Qty</small>${quantityMarkup(line, item)}</div><div class="cart-price"><small>${escapeHtml(displayCurrency)} line total</small><strong>${formatMoneyWithReference(masterTotal, displayTotal, displayCurrency)}</strong></div>${editable ? `<div class="cart-actions"><button class="button button-quiet edit-cart" data-id="${escapeHtml(item._id)}"><i data-lucide="pencil"></i>Edit</button><button class="button button-quiet remove-cart" data-id="${escapeHtml(item._id)}"><i data-lucide="trash-2"></i>Delete</button></div>` : ""}</article>`;
 }
 
 function quotationRows(quotations: Quotation[], emptyTitle = "No quotations match these filters.", emptyCopy = "Clear filters or create a new quotation from the Cart."): string {
@@ -578,14 +578,19 @@ function customerContext() {
   };
 }
 
-function cartTotalsMarkup(cart: { totals: Record<string, number>; master_totals?: Record<string, number> }, currency: string, action: string): string {
+function cartTotalsMarkup(cart: { totals: Record<string, number>; master_totals?: Record<string, number> }, currency: Currency, action: string): string {
   const master = cart.master_totals ?? cart.totals;
-  const reference = currency !== "EUR" ? `<div class="summary-row cart-summary-reference"><span>${escapeHtml(currency)} reference</span><strong>${formatMoney(Number(cart.totals.grand_total ?? 0), currency)}</strong></div>` : "";
+  const display = cart.totals;
+  const displaySubtotal = Number(display.subtotal ?? 0);
+  const displayDiscount = Number(display.discount_amount ?? 0);
+  const displayTotal = Number(display.grand_total ?? 0);
+  const masterSubtotal = Number(master.subtotal ?? 0);
+  const masterTotal = Number(master.grand_total ?? 0);
   const discountAmount = Number(master.discount_amount ?? 0);
   const discountRow = Number.isFinite(discountAmount) && discountAmount > 0
-    ? `<div class="summary-row"><span>Discount</span><strong>- ${formatMoney(discountAmount, "EUR")}</strong></div>`
+    ? `<div class="summary-row"><span>Discount</span><strong>- ${formatMoneyWithReference(discountAmount, displayDiscount, currency)}</strong></div>`
     : "";
-  return `<aside class="quote-summary panel"><div class="summary-head"><span class="eyebrow">EUR commercial</span><h2>Cart Summary</h2><p>The quotation is issued in EUR. USD and INR are reference values only.</p></div><div class="summary-row"><span>Subtotal</span><strong>${formatMoney(Number(master.subtotal ?? 0), "EUR")}</strong></div>${discountRow}<div class="summary-total"><span>Total</span><strong>${formatMoney(Number(master.grand_total ?? 0), "EUR")}</strong></div>${reference}${action}</aside>`;
+  return `<aside class="quote-summary panel"><div class="summary-head"><span class="eyebrow">${escapeHtml(currency)} display</span><h2>Cart Summary</h2><p>EUR remains the master pricing currency; the selected display currency is shown first.</p></div><div class="summary-row"><span>Subtotal</span><strong>${formatMoneyWithReference(masterSubtotal, displaySubtotal, currency)}</strong></div>${discountRow}<div class="summary-total"><span>Total</span><strong>${formatMoneyWithReference(masterTotal, displayTotal, currency)}</strong></div>${action}</aside>`;
 }
 
 async function bindSeparatedCartActions(body: HTMLElement, items: CartItem[], customerId: string, customerName: string, reload: () => Promise<void>): Promise<void> {
@@ -606,16 +611,16 @@ async function bindSeparatedCartActions(body: HTMLElement, items: CartItem[], cu
 export async function cartPage(): Promise<HTMLElement> {
   const context = customerContext();
   const contextRevision = currentCustomerContextRevision();
-  const contextCurrency = appStore.state.currency;
   const contextSignal = customerContextSignal();
   const page = pageScaffold("Workspace", "Cart", context.id ? `Quotation For: ${context.name}` : "Select a customer before adding quotation items.");
   page.classList.add("quotation-workflow-page");
   const body = page.querySelector<HTMLElement>(".page-body")!; body.innerHTML = skeleton(6);
   if (!context.id || !context.company) { body.innerHTML = emptyState("building-2", "Customer selection required", "Choose a customer before using the cart."); refreshIcons(page); return page; }
   let items: CartItem[] = [];
-  const load = async () => {
-    const cart = await cartApi.get(context.id!, contextCurrency, contextSignal);
-    if (!isCurrentCustomerContextRevision(contextRevision) || appStore.state.activeCustomerId !== context.id || appStore.state.currency !== contextCurrency) return;
+  let loadedCurrency = appStore.state.currency;
+  const load = async (currency: Currency = appStore.state.currency) => {
+    const cart = await cartApi.get(context.id!, currency, contextSignal);
+    if (!isCurrentCustomerContextRevision(contextRevision) || appStore.state.activeCustomerId !== context.id || appStore.state.currency !== currency) return;
     items = cart.items; appStore.set({ cartCount: items.length });
     const finalQuoteDraft = JSON.parse(sessionStorage.getItem("moneda-final-quote") ?? "null") as { enabled?: boolean; currency?: string } | null;
     const summaryAction = items.length ? `<div class="final-quote-controls"><label class="check-row"><input id="cart-final-quote-enabled" name="final_quote_enabled" type="checkbox" ${finalQuoteDraft?.enabled ? "checked" : ""}><span>Prepare final quotation in converted currency</span></label><label for="cart-final-quote-currency">Final quotation currency<select id="cart-final-quote-currency" name="final_quote_currency" ${finalQuoteDraft?.enabled ? "" : "disabled"}><option value="USD" ${finalQuoteDraft?.currency === "USD" ? "selected" : ""}>USD</option><option value="INR" ${finalQuoteDraft?.currency === "INR" ? "selected" : ""}>INR</option></select></label><small>EUR remains the commercial master currency; conversion is applied only to the final quotation.</small></div><div class="cart-summary-actions"><a class="button button-secondary button-full" href="/calculator" data-route="/calculator"><i data-lucide="plus"></i>Add More Products</a><a class="button button-primary button-full" href="/quotation/create" data-route="/quotation/create"><i data-lucide="file-plus"></i>Continue to Quotation</a></div>` : '<a class="button button-secondary button-full" href="/calculator" data-route="/calculator"><i data-lucide="calculator"></i>Go to Calculator</a>';
@@ -627,7 +632,19 @@ export async function cartPage(): Promise<HTMLElement> {
     finalCurrency?.addEventListener("change", saveFinalDraft);
     await bindSeparatedCartActions(body, items, context.id!, context.name, load); refreshIcons(body);
   };
-  try { await load(); } catch (error) {
+  try {
+    await load();
+    const unsubscribeCurrency = appStore.subscribe((nextState) => {
+      if (!page.isConnected) { unsubscribeCurrency(); return; }
+      if (nextState.currency === loadedCurrency) return;
+      loadedCurrency = nextState.currency;
+      void load(nextState.currency).catch((error) => {
+        if (!page.isConnected) return;
+        body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Cart unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`;
+        refreshIcons(body);
+      });
+    });
+  } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return page;
     if (!isCurrentCustomerContextRevision(contextRevision)) return page;
     body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Cart unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`; refreshIcons(body);

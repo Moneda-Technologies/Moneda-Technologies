@@ -1097,7 +1097,10 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             "role_id": "superadmin",
             "company_ids": [company_id],
             "customer_company_ids": [company_id],
-            "customer_ids": [company_id, "customer-demo-1", "customer-demo-2"],
+            # Do not add retired dummy customer accounts back to the demo
+            # administrator when the seed runs. Existing records are left
+            # untouched so an operator can remove them from MongoDB safely.
+            "customer_ids": ["customer-demo-2"],
             "active": True,
             "demo": True,
             "device_access_mode": "any_authorized_device",
@@ -1110,10 +1113,10 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             # Keep the documented local credentials available after a demo
             # restart, even when a test or a previous seed created the row.
             store.update_one("users", {"_id": demo_admin["_id"]}, demo_admin_fields)
+        # Keep only the still-supported demo customer. The Moneda Technologies
+        # demo snapshot and Northstar Printworks were dummy accounts and must
+        # not be recreated after an operator removes them from MongoDB.
         demo_customers = [
-            # Legacy compatibility snapshot; hidden from customer selection.
-            (company_id, "Moneda Technologies - Demo", "", "business@monedatechnologies.com"),
-            ("customer-demo-1", "Northstar Printworks", "Priya Shah", "procurement@northstar.example"),
             ("customer-demo-2", "Orbit Packaging", "Rahul Iyer", "operations@orbit.example"),
         ]
         for customer_id, name, contact, email in demo_customers:
