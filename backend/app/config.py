@@ -30,7 +30,7 @@ class Config:
     # FLASK_SECRET_KEY alias so existing deployments continue to work.
     SECRET_KEY = os.getenv("SECRET_KEY") or os.getenv("FLASK_SECRET_KEY") or "development-only-change-me"
     DEBUG = env_bool("FLASK_DEBUG", False)
-    ENVIRONMENT = os.getenv("FLASK_ENV", "development")
+    ENVIRONMENT = os.getenv("FLASK_ENV", "development").strip().lower()
     PORT = int(os.getenv("PORT", "5005"))
     TESTING = False
     MONGODB_URI = os.getenv("MONGODB_URI", "")
@@ -54,8 +54,16 @@ class Config:
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_PATH = "/"
+    SESSION_COOKIE_DOMAIN = os.getenv("SESSION_COOKIE_DOMAIN") or None
     SESSION_COOKIE_NAME = "session"
-    SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", False)
+    # Production sessions are always Secure, even if an old copied .env still
+    # contains SESSION_COOKIE_SECURE=false. HTTP is available only through the
+    # separately gated, loopback-only development exception.
+    SESSION_COOKIE_SECURE = (
+        True if ENVIRONMENT not in {"development", "dev", "test"}
+        else env_bool("SESSION_COOKIE_SECURE", False)
+    )
+    LOCAL_HTTP_LOGIN_ENABLED = env_bool("LOCAL_HTTP_LOGIN_ENABLED", False)
     SESSION_REFRESH_EACH_REQUEST = True
     AUTH_SESSION_LIFETIME_DAYS = max(1, int(os.getenv("AUTH_SESSION_LIFETIME_DAYS", "30")))
     PERMANENT_SESSION_LIFETIME = timedelta(days=AUTH_SESSION_LIFETIME_DAYS)

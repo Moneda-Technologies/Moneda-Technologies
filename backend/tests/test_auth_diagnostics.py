@@ -115,6 +115,7 @@ def test_otp_request_is_not_authentication_and_verification_is_required(app, cod
 def test_loopback_development_http_accepts_valid_gps_without_production_bypass(app):
     from app.auth.login_location import validate_login_location, LoginLocationError
     app.config.update(TESTING=False, DEMO_MODE=False, ENVIRONMENT="development", SESSION_COOKIE_SECURE=False,
+                      LOCAL_HTTP_LOGIN_ENABLED=True,
                       FRONTEND_ORIGIN="http://localhost:3005")
     with app.test_request_context("/", base_url="http://localhost:5005", environ_base={"REMOTE_ADDR": "127.0.0.1"}, json=fresh_location_report()):
         assert validate_login_location("test-user")["location_consent"] is True

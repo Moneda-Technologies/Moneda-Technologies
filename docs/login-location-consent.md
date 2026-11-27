@@ -39,11 +39,21 @@ successful login event. There is no production location-bypass configuration.
 
 ## VPS deployment
 
-Production requires HTTPS and `SESSION_COOKIE_SECURE=true`; preserve existing
-HttpOnly and SameSite settings. Configure the actual allowlisted VPS peers and
-right-counted forwarding hops. Port 3005 is a test port, not production evidence.
-Loopback HTTP is supported only for the explicitly local development environment,
-with loopback peer/host/frontend/Origin. GPS and credential checks still apply.
+Production requires HTTPS and a Secure session cookie. `SESSION_COOKIE_SECURE`
+is forced on outside development/test environments, even if an old production
+`.env` sets it false. HttpOnly, SameSite=Lax, path `/`, and an unset cookie domain
+remain the defaults. Local HTTP login is disabled unless both `FLASK_ENV=development`
+and `LOCAL_HTTP_LOGIN_ENABLED=true` are explicitly configured; the request peer
+must be loopback/private and host, frontend origin, and Origin must identify
+localhost. GPS and credential checks still apply.
+
+For HTTPS termination at a reverse proxy, the proxy must overwrite
+`X-Forwarded-Proto` with the original scheme. The Docker Nginx hop preserves that
+assertion instead of replacing it with its internal HTTP scheme. Flask accepts it
+only from an IP/CIDR explicitly listed in `TRUSTED_PROXY_IPS`, with the exact
+`TRUSTED_PROXY_PROTO_HOPS`; leave those values disabled until the VPS ingress
+addresses and hop chain are inspected. Keep the Flask upstream inaccessible to
+untrusted clients. Never set trust counts based only on this example.
 Use `SESSION_COOKIE_SECURE=false` for HTTP localhost development.
 
 The document must send `Permissions-Policy` with `geolocation=(self)`, not

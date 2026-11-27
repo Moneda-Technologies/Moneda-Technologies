@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from flask import current_app, g, request
 
 from app.repositories.store import utcnow, ensure_utc
-from app.auth.diagnostics import auth_stage
+from app.auth.diagnostics import auth_stage, log_transport_diagnostic
 
 
 class LoginLocationError(ValueError):
@@ -23,11 +23,13 @@ class LoginLocationError(ValueError):
 
 
 def _local_development_request() -> bool:
-    if current_app.config.get("ENVIRONMENT") != "development":
+    if (current_app.config.get("ENVIRONMENT") not in {"development", "dev"}
+            or not current_app.config.get("LOCAL_HTTP_LOGIN_ENABLED")):
         return False
     loopback_hosts = {"localhost", "127.0.0.1", "::1"}
     try:
-        peer_is_local = ipaddress.ip_address(request.remote_addr or "").is_loopback
+        peer = ipaddress.ip_address(request.remote_addr or "")
+        peer_is_local = peer.is_loopback or peer.is_private
         frontend_is_local = urlsplit(str(current_app.config.get("FRONTEND_ORIGIN", ""))).hostname in loopback_hosts
         host_is_local = urlsplit(request.base_url).hostname in loopback_hosts
         origin = request.headers.get("Origin")
@@ -67,9 +69,21 @@ def validate_login_location(user_id: str) -> dict:
     now = utcnow()
     if not current_app.testing and not current_app.config.get("DEMO_MODE"):
         local = _local_development_request()
+        secure_cookie = bool(current_app.config.get("SESSION_COOKIE_SECURE"))
+        reason = None
+        if not request.is_secure:
+            reason = "request_scheme_not_https"
+        elif not secure_cookie:
+            reason = "session_cookie_not_secure"
+        log_transport_diagnostic(request_secure=request.is_secure, cookie_secure=secure_cookie,
+                                 proxy_trusted=bool(request.environ.get("moneda.proxy_peer_trusted")),
+                                 session_cookie_present=bool(request.cookies.get(current_app.config.get("SESSION_COOKIE_NAME", "session"))),
+                                 scheme=request.scheme, failure_reason=reason)
         auth_stage("transport_validation", local_development=local, secure_request=request.is_secure,
-                   secure_cookie=bool(current_app.config.get("SESSION_COOKIE_SECURE")))
-        if not local and (not request.is_secure or not current_app.config.get("SESSION_COOKIE_SECURE")):
+                   secure_cookie=secure_cookie, proxy_trusted=bool(request.environ.get("moneda.proxy_peer_trusted")),
+                   session_cookie_present=bool(request.cookies.get(current_app.config.get("SESSION_COOKIE_NAME", "session"))),
+                   validation_failed=bool(reason and not local))
+        if not local and reason:
             raise LoginLocationError("HTTPS and secure session cookies are required for location login.")
     for field, minimum, maximum in (("latitude", -90, 90), ("longitude", -180, 180),
                                     ("accuracy_meters", 0, float(current_app.config["LOGIN_GPS_MAX_ACCURACY_METERS"]))):
