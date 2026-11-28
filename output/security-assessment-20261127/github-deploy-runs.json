@@ -1,0 +1,18 @@
+{
+  "started_utc": "2026-11-27T12:33:20.097646+00:00",
+  "ended_utc": "2026-11-27T12:33:20.996656+00:00",
+  "command": [
+    "gh",
+    "run",
+    "list",
+    "--repo",
+    "Moneda-Technologies/Moneda-Technologies",
+    "--limit",
+    "4",
+    "--json",
+    "databaseId,headSha,status,conclusion,createdAt,workflowName"
+  ],
+  "exit_code": 0,
+  "stdout": "[{\"conclusion\":\"success\",\"createdAt\":\"2026-11-27T12:10:09Z\",\"databaseId\":45996379322,\"headSha\":\"cbda3ebf8614c495ac7753d396cd0a2bdcd24c7d\",\"status\":\"completed\",\"workflowName\":\"Deploy Moneda Calculator\"},{\"conclusion\":\"success\",\"createdAt\":\"2026-11-27T11:56:58Z\",\"databaseId\":45994596700,\"headSha\":\"147cf68f2a9b6cdaa168d6a9829c0d1ef54b9612\",\"status\":\"completed\",\"workflowName\":\"Deploy Moneda Calculator\"},{\"conclusion\":\"success\",\"createdAt\":\"2026-11-27T11:07:45Z\",\"databaseId\":45987880926,\"headSha\":\"625289bdc7bf6291439c31849dabe79ff915898f\",\"status\":\"completed\",\"workflowName\":\"Deploy Moneda Calculator\"},{\"conclusion\":\"success\",\"createdAt\":\"2026-11-27T08:51:16Z\",\"databaseId\":45968904452,\"headSha\":\"b2a59558da27b42b08073d02422fcde16555340d\",\"status\":\"completed\",\"workflowName\":\"Deploy Moneda Calculator\"}]\n",
+  "stderr": ""
+}

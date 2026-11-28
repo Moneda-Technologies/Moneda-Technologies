@@ -1,0 +1,189 @@
+{
+  "location": "W:\\Moneda Calculator\\backups\\transactional_reset_20260917_074135",
+  "classification": "workstation development/reset artifact; production source not established",
+  "manifest_keys": [
+    "audit_logs_preserved",
+    "collections",
+    "confirmation_phrase",
+    "created_at",
+    "database",
+    "order_ids_removed",
+    "purpose"
+  ],
+  "safe_manifest": {
+    "created_at": "2026-09-17T07:41:36.031977Z",
+    "database": "moneda"
+  },
+  "files": [
+    {
+      "name": "audit_logs.json",
+      "bytes": 359797,
+      "mtime_utc": "2026-09-17T07:41:35.657832+00:00",
+      "sha256": "bf15ec70bd69575e8f845b885e2a01ec30a783e4d122c635df05923af01eb719",
+      "json_valid": true,
+      "document_count": 566
+    },
+    {
+      "name": "communication_logs.json",
+      "bytes": 20670,
+      "mtime_utc": "2026-09-17T07:41:35.711958+00:00",
+      "sha256": "6c7fd5728da74af093a1ee55ff5f45da969f12942cd634d986bfd497e157f115",
+      "json_valid": true,
+      "document_count": 43
+    },
+    {
+      "name": "credit_notes.json",
+      "bytes": 2,
+      "mtime_utc": "2026-09-17T07:41:35.731553+00:00",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "json_valid": true,
+      "document_count": 0
+    },
+    {
+      "name": "email_logs.json",
+      "bytes": 37354,
+      "mtime_utc": "2026-09-17T07:41:35.754203+00:00",
+      "sha256": "b613efe6a17cf7f004958d140a2507f87c28059168e99bab686619eae2ab936a",
+      "json_valid": true,
+      "document_count": 64
+    },
+    {
+      "name": "incentive_adjustments.json",
+      "bytes": 2,
+      "mtime_utc": "2026-09-17T07:41:35.775425+00:00",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "json_valid": true,
+      "document_count": 0
+    },
+    {
+      "name": "incentive_allocations.json",
+      "bytes": 2,
+      "mtime_utc": "2026-09-17T07:41:35.784784+00:00",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "json_valid": true,
+      "document_count": 0
+    },
+    {
+      "name": "incentives.json",
+      "bytes": 1873,
+      "mtime_utc": "2026-09-17T07:41:35.798782+00:00",
+      "sha256": "97f6f56e1bb2b93fb439c9bfd797ab8728f42854ed0364ae02d50524c6e37f80",
+      "json_valid": true,
+      "document_count": 1
+    },
+    {
+      "name": "leads.json",
+      "bytes": 6271,
+      "mtime_utc": "2026-09-17T07:41:35.823914+00:00",
+      "sha256": "ac554742f3339b37141ed2a5af54ee715a6fe2b314e44b3eacb8679b15002e43",
+      "json_valid": true,
+      "document_count": 7
+    },
+    {
+      "name": "manifest.json",
+      "bytes": 679,
+      "mtime_utc": "2026-09-17T07:41:36.032329+00:00",
+      "sha256": "121bdabf24705b00120f373643260b76ecfc1948625c299e430abbf820c68fe0",
+      "json_valid": true,
+      "document_count": null
+    },
+    {
+      "name": "notifications.json",
+      "bytes": 19248,
+      "mtime_utc": "2026-09-17T07:41:35.852444+00:00",
+      "sha256": "8a048758bdddcf7b5ea1508187695582cdfc41f3120b3c8701bcb050080828e8",
+      "json_valid": true,
+      "document_count": 41
+    },
+    {
+      "name": "order_documents.json",
+      "bytes": 59913,
+      "mtime_utc": "2026-09-17T07:41:35.876392+00:00",
+      "sha256": "8a97d7a0ed4dad7f579a6c19d2e6db5da4758e5b4732d5949d62d56554af9323",
+      "json_valid": true,
+      "document_count": 1
+    },
+    {
+      "name": "orders.json",
+      "bytes": 24908,
+      "mtime_utc": "2026-09-17T07:41:35.914516+00:00",
+      "sha256": "8a23ebb09ead2e7911bb6e052d9135f8079f763f83e407c534d41619a9f33156",
+      "json_valid": true,
+      "document_count": 1
+    },
+    {
+      "name": "payments.json",
+      "bytes": 4499,
+      "mtime_utc": "2026-09-17T07:41:35.949954+00:00",
+      "sha256": "620fac59f424a5ab491f66ce8a82bcd9f345b24d55a5a87ea707807b90802b19",
+      "json_valid": true,
+      "document_count": 1
+    },
+    {
+      "name": "quotations.json",
+      "bytes": 70461,
+      "mtime_utc": "2026-09-17T07:41:35.983060+00:00",
+      "sha256": "6c55391fa7e03a7ded108c70db8877b12639638e6f22b1a752e91052c8deed50",
+      "json_valid": true,
+      "document_count": 6
+    },
+    {
+      "name": "reminders.json",
+      "bytes": 1577,
+      "mtime_utc": "2026-09-17T07:41:36.005062+00:00",
+      "sha256": "a786a992e1157fd1097b4307705608b42062171f0f4dfde05c4c34872e1b20c4",
+      "json_valid": true,
+      "document_count": 2
+    },
+    {
+      "name": "whatsapp_logs.json",
+      "bytes": 774,
+      "mtime_utc": "2026-09-17T07:41:36.022860+00:00",
+      "sha256": "a6a03d6c3efc608c61360e61b95ee489516d5de0c2180a4df6eeab330afa3786",
+      "json_valid": true,
+      "document_count": 2
+    }
+  ],
+  "current_production_collections_absent_from_artifact": [
+    "app_settings",
+    "blanket_bars",
+    "blanket_categories",
+    "cart_items",
+    "carts",
+    "catalog_options",
+    "categories",
+    "chemical_categories",
+    "companies",
+    "company_assets",
+    "customers",
+    "devices",
+    "email_routing_recipients",
+    "exchange_rates",
+    "incentive_configurations",
+    "incentive_rules",
+    "integrations",
+    "location_geocode_cache",
+    "login_approvals",
+    "login_events",
+    "machines",
+    "mpack_types",
+    "oauth_states",
+    "order_confirmations",
+    "order_versions",
+    "otp_challenges",
+    "pending_signups",
+    "permissions",
+    "price_history",
+    "pricing_configurations",
+    "products",
+    "quotation_counters",
+    "quotation_versions",
+    "repair_backups",
+    "roles",
+    "security_email_outbox",
+    "system_migrations",
+    "user_bank_details",
+    "users",
+    "workdrive_document_versions"
+  ]
+}

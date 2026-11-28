@@ -1,0 +1,17 @@
+{
+  "recorded_utc": "2026-11-27T12:37:56.023001+00:00",
+  "head": "cbda3ebf8614c495ac7753d396cd0a2bdcd24c7d",
+  "source_file_sha256": {
+    ".github/workflows/deploy.yml": "9bd23314cc96b7e7d899f5dad646fc00f37c6f7eef76f5c4838e0b21d00efbac",
+    "deploy.sh": "e46e381901c0be3505f0d3e2edf630d9f992eb112193b1ef3d25e2b0ec74680c",
+    "docker-compose.yml": "fc6e228a2d40a11de1386740e737df8c503f2484211f079c969a1b689fe554ac",
+    "docker/nginx.conf": "a3aad51d0d016c55b4b3f6d3a636d5546c78ef84a4f1abe8e277b89fde4db1e8",
+    "docker/backend.Dockerfile": "9533d6855a26bc4323d4f6414c19f00876180c681105ff7cab24bcf73266b27f",
+    "docker/frontend.Dockerfile": "f16ffc2370008d41830e7bbe913d284f64e528517556e4182cab76cefe26538d",
+    ".dockerignore": "0a1829b8c29b0ebbd3969e6f4f07bea58b4eccd45434895683f68acc0d67a9b0",
+    "backend/app/config.py": "c2e34cab0c541334ad4bbaaab44a35ee61b9823ab27848155c2999171d9709cc",
+    "backend/app/communication/zoho.py": "e2eeb14ffcc714ec24cc8eeab2debf7b45a93012434620cd385caf6824eccddc",
+    "docs/device-login-ip.md": "44c52466083f6539c0155e05d4cb346f7dabac77cfb3e5af6bf8a75f46fdc2f7"
+  },
+  "scope": "Read-only investigation and local planning deliverable; no production mutations authorized."
+}

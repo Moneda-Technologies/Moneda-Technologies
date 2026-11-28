@@ -1,0 +1,11 @@
+{
+  "access-persistence.json": "30c54a702db7cbc5ad0d98252ed1339a450f2d9f34478249b8d5e9473e38613e",
+  "collect.py": "7dcb97735277f2244c88da88b0fe42f7562bbe13a0f52a0a0edbede4e3f40027",
+  "collector-summary.txt": "d4787abfb2813f26b3ca8915525a9962611871d19005932f13c983b0e8a8520f",
+  "docker.json": "42e3787ca7545f4524c4db8a9a8e648e65b1b680ccae9dd81c63e35ec4d493e5",
+  "nginx-health.json": "4cb45fd295e5b364c543c0c5ce082b2b57996ea4d685a2892e86c3b44fe563f8",
+  "persistence-detail.json": "8c8941bc53c0874dbe53bb0f0aeda3f9692dbc1de5cdae15ed59f3e5b1b9c3d5",
+  "previous-helper-commands.json": "fc2bdd3f6c8b56953215ec6f9b20c27d31f96fff42eb2d359f51a7caed3c4139",
+  "previous-ssh-commands.json": "b34a958565170ed1226d53d565f911fd88a609f4578df3a8ad269c5d2186862f",
+  "report.md": "0f642cccf639a716aea084046ac5102f81b4fcc2d5bec617840520064815300e"
+}

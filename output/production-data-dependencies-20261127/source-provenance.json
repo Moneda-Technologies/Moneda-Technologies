@@ -1,0 +1,17 @@
+{
+  "utc": "2026-11-27T12:46:43.856922+00:00",
+  "git_head": "cbda3ebf8614c495ac7753d396cd0a2bdcd24c7d",
+  "sha256": {
+    "backend/app/config.py": "c2e34cab0c541334ad4bbaaab44a35ee61b9823ab27848155c2999171d9709cc",
+    "backend/app/quotations/routes.py": "742789fa78991a72831ebe2798579e6f0d5238912c8a76aa45b476ea92b2f4e1",
+    "backend/app/orders/routes.py": "d00458028cd4ea98421c61aad100e3786bf62414302cfa9e71cfca3050b38b30",
+    "backend/app/customers/assets.py": "7f5ca7b86d2325ef94aa4f8065b391a265d24aa2495ab7bdd28e823dbcffae30",
+    "backend/app/customers/routes.py": "097f51f8a28df6e6cc6025c656aea87b0db94c6979a4fd54d5a02ce38398d1ad",
+    "backend/app/account/profile_sync.py": "4a0605f289da2705c673eb53ca05027507ea26f13af98f5537d914bd1e739948",
+    "backend/app/account/photo.py": "057925001083522ff09cde190421c83def6c1d3814a7c0041440e638e8796725",
+    "backend/app/services/version_signature.py": "2e43369706d7e79165f53fb0b28b1a94cdec6e92cacfba17c35a51316f2ed690",
+    "backend/app/communication/zoho.py": "e2eeb14ffcc714ec24cc8eeab2debf7b45a93012434620cd385caf6824eccddc",
+    "docker-compose.yml": "fc6e228a2d40a11de1386740e737df8c503f2484211f079c969a1b689fe554ac",
+    "scripts/reset_transactional_data.py": "2e377dcb8c89394b0569e53e6361cf199e62c55d2911ee16c77cac1b33d1d51c"
+  }
+}

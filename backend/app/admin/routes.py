@@ -24,6 +24,10 @@ from app.communication.email import EmailDeliveryError, email_diagnostic_id
 from app.middleware.access import can_view_all_customers, customer_access_ids_for_user, current_user, customer_record, permission_required, superadmin_required
 from app.repositories.store import utcnow
 from app.services.audit import audit
+from app.admin.user_policy import (
+    UserPolicyError, authorize_user_update, protect_superadmin_target,
+    require_superadmin, role_change_event, save_user_update, validate_user_update_payload,
+)
 from app.catalog.service import is_legacy_product
 from app.finance.service import INCENTIVE_CATEGORIES, INCENTIVE_ELIGIBLE_ROLES, INCENTIVE_PERCENTAGES
 from app.services.business_logic import (
@@ -47,6 +51,12 @@ from app.services.workdrive import WorkDriveError, FAILED as WORKDRIVE_FAILED, P
 
 
 bp = Blueprint("admin", __name__, url_prefix="/api")
+
+
+@bp.errorhandler(UserPolicyError)
+def user_policy_rejected(exc):
+    return failure(str(exc), status=exc.status, error=exc.code)
+
 
 PRICING_TYPES = {
     "fixed", "quantity", "per_piece", "per_bar", "per_sqm", "per_meter", "per_litre",
@@ -1139,6 +1149,7 @@ def revoke_device(user_id: str, device_id: str):
 def revoke_all_devices(user_id: str):
     store = current_app.extensions["store"]
     actor = current_user() or {}
+    protect_superadmin_target(actor, store.find_one("users", {"_id": user_id}) or {})
     if str(actor.get("_id")) == str(user_id) and str(actor.get("role_id")) != "superadmin":
         return failure("You cannot revoke your own devices", status=403)
     rows, _ = store.list("devices", {"user_id": user_id, "device_status": {"$ne": REVOKED}}, limit=500)
@@ -1186,13 +1197,9 @@ def delete_denied_device(user_id: str, device_id: str):
 @bp.post("/admin/users")
 @permission_required("users.create")
 def create_user():
-    payload = request.get_json(silent=True) or {}
     actor = current_user() or {}
-    if actor.get("role_id") != "superadmin" or actor.get("active") is False:
-        return failure(
-            "Only a Superadmin can invite users.", status=403,
-            error="superadmin_required",
-        )
+    require_superadmin(actor)
+    payload = validate_user_update_payload(request.get_json(silent=True))
 
     name = str(payload.get("name", "")).strip()
     username = str(payload.get("username", "")).strip()
@@ -1283,6 +1290,8 @@ def create_user():
         current_app.logger.exception("user_invite stage=user_creation result=FAIL")
         return failure("User account could not be created.", status=500, error="user_creation_failed")
 
+    store.insert_one("audit_logs", role_change_event(actor, row["_id"], None, role_id))
+
     for customer_id in customer_ids:
         customer = customer_record(customer_id)
         assigned = list(dict.fromkeys(str(value) for value in (customer or {}).get("assigned_user_ids", []) if value))
@@ -1336,6 +1345,8 @@ def create_user():
         "email": email,
         "username": username,
         "role_id": role_id,
+        "old_role": None,
+        "new_role": role_id,
         "manager_id": manager_id,
         "customer_ids": customer_ids,
         "invitation_email_status": invitation_changes["invitation_email_status"],
@@ -1385,7 +1396,11 @@ def update_user(user_id: str):
     existing = store.find_one("users", {"_id": user_id})
     if not existing:
         return failure("User not found", status=404)
-    payload = request.get_json(silent=True) or {}
+    payload = validate_user_update_payload(request.get_json(silent=True))
+    actor = current_user() or {}
+    authorize_user_update(actor, existing, payload)
+    if "role_id" in payload and not store.find_one("roles", {"_id": payload["role_id"]}):
+        return failure("Role not found", status=422, error="invalid_role")
     if "incentive_percentage" in payload:
         return failure("Incentives must be configured by category", status=422, error="category_incentive_configuration_required")
     allowed = {"name", "phone", "role_id", "manager_id", "company_ids", "customer_company_ids", "customer_ids", "active", "device_access_mode", "incentive_rates"}
@@ -1438,6 +1453,7 @@ def update_user(user_id: str):
         return failure("Only administrators can manage the user hierarchy", status=403, error="hierarchy_management_forbidden")
     if user_id == actor.get("_id") and "role_id" in changes and changes["role_id"] != existing.get("role_id"):
         return failure("You cannot change your own role", status=403)
+    assignment_updates = []
     assignment_field = next((field for field in ("customer_ids", "customer_company_ids", "company_ids") if field in changes), None)
     if assignment_field:
         if not can_view_all_customers(actor):
@@ -1465,19 +1481,20 @@ def update_user(user_id: str):
             assigned = list(dict.fromkeys(str(value) for value in (customer.get("assigned_user_ids") or []) if value))
             if customer_id in desired_ids and user_id not in assigned:
                 assigned.append(user_id)
-                store.update_one("customers", {"_id": customer_id}, {"assigned_user_ids": assigned})
-                audit("customer_assigned_to_user", "customer", customer_id, {"actor_user_id": actor.get("_id"), "target_user_id": user_id})
+                assignment_updates.append((customer_id, assigned, "customer_assigned_to_user"))
             elif customer_id not in desired_ids and user_id in assigned:
                 assigned = [value for value in assigned if value != user_id]
-                store.update_one("customers", {"_id": customer_id}, {"assigned_user_ids": assigned})
-                audit("customer_unassigned_from_user", "customer", customer_id, {"actor_user_id": actor.get("_id"), "target_user_id": user_id})
+                assignment_updates.append((customer_id, assigned, "customer_unassigned_from_user"))
         changes["customer_ids"] = desired_ids
         # Legacy aliases remain synchronized as compatibility bridges.
         changes["customer_company_ids"] = desired_ids
         changes["company_ids"] = desired_ids
     if changes.get("role_id") and not store.find_one("roles", {"_id": changes["role_id"]}):
         return failure("Role not found", status=422)
-    row = store.update_one("users", {"_id": user_id}, changes)
+    row = save_user_update(store, actor_id=str(actor["_id"]), target=existing, changes=changes)
+    for customer_id, assigned, action in assignment_updates:
+        store.update_one("customers", {"_id": customer_id}, {"assigned_user_ids": assigned})
+        audit(action, "customer", customer_id, {"actor_user_id": actor.get("_id"), "target_user_id": user_id})
     if "manager_id" in changes and changes.get("manager_id") != existing.get("manager_id"):
         audit("user.manager_changed", "user", user_id, {
             "actor_user_id": actor.get("_id"), "old_manager_id": existing.get("manager_id"),

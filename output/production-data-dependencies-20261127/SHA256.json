@@ -1,0 +1,13 @@
+{
+  "backup-access-limits.json": "8f21b52d84e1d9c1bdb1cdfcc652a59d7f80f6cac188f6deba18efce9c4cb1fd",
+  "details.py": "78b170df916e9771b2cb05391882315d5e2c52d893c2432098cae9e787b3352f",
+  "inspect.py": "66fd5d7d4b874537fcd9f06859b7458c40ec07f860b4fba945afdc7e32770576",
+  "remote-mongodb.json": "1b9b07e959309bafbce1e91a55cc61adb00207d895c4220448bc5c6559aae1e5",
+  "secrets-and-payload-integrity.json": "bdea3eb6e6516dba4a965a4625f1056dd95f4a02f1150f49818b06dd1626d973",
+  "source-provenance.json": "983e63c671b6d995cfb15a3623174eb4a9060327b786a4435bc3d099dc9f7267",
+  "storage-corrected.json": "94b5637926037ff67f2ae91c162b77f52a89b042c5eef77a27d127eca04aa2ae",
+  "storage.py": "36b9e233c42ef29203f5c18f676a0643c742a6ab9ef8efc3c5d5e3e80aef93ed",
+  "volumes-and-host-backups.json": "9d3d488ae3891b21c9927a4590cb7c638944c41b15344cd05e727fa6e291ebb1",
+  "workstation-backup-check.json": "4057e205ad7fb92bc51be4d2e10b67bcac1ccb4467e319ec3db04651321d2195",
+  "../../docs/security/moneda-production-data-dependencies.md": "7729165f120d47fc9389da92e35d0b2f0c0e75869eda42c4fa534b29399bdb7f"
+}

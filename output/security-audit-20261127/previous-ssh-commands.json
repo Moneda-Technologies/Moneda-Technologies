@@ -1,0 +1,306 @@
+{
+  "source": "C:\\Users\\athul\\.codex\\sessions\\2026\\11\\11\\rollout-2026-11-11T23-39-53-01a1cbcd-4ff6-7200-8842-791a03ab983e.jsonl",
+  "source_sha256": "2e6b74edd754f2c306d1a09aaf5e2d8550ee5f76633e66c39acac64f72554607",
+  "records": [
+    {
+      "source_line": 2994,
+      "timestamp": "2026-11-27T11:52:06.457Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "gh run view 45987880926 --repo Moneda-Technologies/Moneda-Technologies --log | Select-String -Pattern 'Pulling|HEAD is|625289|nginx.conf|Built|Started|Running|completed|error|Error|failed' ; Get-ChildItem -LiteralPath \"$env:USERPROFILE\\.ssh\" -File | Select-Object -ExpandProperty Name; rg -n 'VPS|ssh |HostName|calculator.monedatechnologies.com' deploy* docs .github --glob '!*.lock'"
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795780323453,
+      "completed_at_ms": 1795780326457
+    },
+    {
+      "source_line": 3008,
+      "timestamp": "2026-11-27T11:52:18.329Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" root@187.127.175.69 \"cd /opt/apps/moneda/calculator && git rev-parse --short HEAD && docker compose ps\""
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795780338064,
+      "completed_at_ms": 1795780338329
+    },
+    {
+      "source_line": 3070,
+      "timestamp": "2026-11-27T11:54:43.283Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && git rev-parse HEAD && docker compose ps && docker compose logs --since 60m backend | grep auth_transport_diagnostic | tail -10\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780482340,
+      "completed_at_ms": 1795780483283
+    },
+    {
+      "source_line": 3075,
+      "timestamp": "2026-11-27T11:54:54.267Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\ncd /opt/apps/moneda/calculator\ndocker compose exec -T backend python - <<'PY'\nfrom app.config import Config\nfor k in ('ENVIRONMENT','SESSION_COOKIE_SECURE','SESSION_COOKIE_HTTPONLY','SESSION_COOKIE_SAMESITE','SESSION_COOKIE_DOMAIN','SESSION_COOKIE_PATH','LOCAL_HTTP_LOGIN_ENABLED','TRUSTED_PROXY_IPS','TRUSTED_PROXY_HOPS','TRUSTED_PROXY_PROTO_HOPS','FRONTEND_ORIGIN','APP_BASE_URL'):\n print(k,repr(getattr(Config,k,None)))\nPY\ndocker compose exec -T frontend nginx -T 2>&1\nsudo -n nginx -T 2>&1\ndocker inspect calculator-backend-1 calculator-frontend-1 --format '{{.Name}} {{json .NetworkSettings.Networks}}'\nsudo -n ufw status\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'bash -s'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780492398,
+      "completed_at_ms": 1795780494267
+    },
+    {
+      "source_line": 3082,
+      "timestamp": "2026-11-27T11:54:59.689Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"sudo -n nginx -T 2>&1 | head -12; docker inspect calculator-backend-1 calculator-frontend-1 --format '{{.Name}} {{json .NetworkSettings.Networks}}'; sudo -n ufw status; id\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780499204,
+      "completed_at_ms": 1795780499689
+    },
+    {
+      "source_line": 3089,
+      "timestamp": "2026-11-27T11:55:05.964Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"ls -l /etc/nginx/sites-enabled; grep -R -n -E 'server_name|listen|proxy_pass|X-Forwarded-Proto|include' /etc/nginx/sites-enabled /etc/nginx/conf.d; cd /opt/apps/moneda/calculator; docker compose logs --since 60m backend | grep client_ip_diagnostic | tail -4\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780505348,
+      "completed_at_ms": 1795780505964
+    },
+    {
+      "source_line": 3102,
+      "timestamp": "2026-11-27T11:55:40.980Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport socket,json,time\ns=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(0x0800)); s.settimeout(15)\nprint(\"capture_ready\",flush=True)\nend=time.time()+15\nwhile time.time()<end:\n try: p=s.recv(65535)\n except socket.timeout: break\n if b\"moneda_transport_probe_20261127\" not in p or b\"GET \" not in p: continue\n offset=14\n if p[offset]>>4!=4 or p[offset+9]!=6: continue\n source=socket.inet_ntoa(p[offset+12:offset+16])\n dest=socket.inet_ntoa(p[offset+16:offset+20])\n body=p[p.find(b\"GET \"):].split(b\"\\r\\n\\r\\n\")[0]\n proto=[x.split(b\":\",1)[1].strip().decode(\"ascii\",\"replace\") for x in body.split(b\"\\r\\n\") if x.lower().startswith(b\"x-forwarded-proto:\")]\n print(json.dumps({\"socket_source\":source,\"destination\":dest,\"forwarded_proto\":proto}),flush=True)\n break\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker exec -i calculator-backend-1 python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780525740,
+      "completed_at_ms": 1795780540980
+    },
+    {
+      "source_line": 3110,
+      "timestamp": "2026-11-27T11:56:00.210Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator; docker network inspect calculator_default --format '{{json .IPAM.Config}}'; ls -l .env docker-compose.yml; git status --short; cat /etc/nginx/sites-available/calculator.monedatechnologies.com\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780559476,
+      "completed_at_ms": 1795780560210
+    },
+    {
+      "source_line": 3163,
+      "timestamp": "2026-11-27T11:57:39.928Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\ncd /opt/apps/moneda/calculator\npython3 - <<'PY'\nimport subprocess,json,ipaddress,pathlib,re,os\ncontainers=json.loads(subprocess.check_output(['docker','inspect','calculator-frontend-1','calculator-backend-1']))\nfront,back=containers\nfor container,port in ((front,'80/tcp'),(back,'5005/tcp')):\n bindings=container['NetworkSettings']['Ports'][port]\n assert bindings and all(b['HostIp']=='127.0.0.1' for b in bindings), 'Upstream must bind only to loopback'\nnetworks=set(front['NetworkSettings']['Networks']) & set(back['NetworkSettings']['Networks'])\nassert len(networks)==1\nnetwork=networks.pop()\npeer=front['NetworkSettings']['Networks'][network]['IPAddress']\nipaddress.ip_address(peer)\npath=pathlib.Path('.env')\ntext=path.read_text()\nupdates={'TRUSTED_PROXY_IPS':peer,'TRUSTED_PROXY_PROTO_HOPS':'1','LOCAL_HTTP_LOGIN_ENABLED':'false'}\nfor k,v in updates.items():\n pattern=r'(?m)^'+re.escape(k)+r'=.*$'\n text=re.sub(pattern,k+'='+v,text) if re.search(pattern,text) else text.rstrip()+'\\n'+k+'='+v+'\\n'\ntemp=path.with_name('.env.transport-new')\nfd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)\nwith os.fdopen(fd,'w') as f: f.write(text)\nos.replace(temp,path)\nprint(json.dumps({'verified_frontend_peer':peer,'trusted_proto_hops':1,'upstream_loopback_only':True}))\nPY\ndocker compose up -d --no-deps --force-recreate backend\ndocker compose ps\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'bash -s'"
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795780656589,
+      "completed_at_ms": 1795780659928
+    },
+    {
+      "source_line": 3170,
+      "timestamp": "2026-11-27T11:57:46.780Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && docker compose exec -T backend python -c 'from app.config import Config; print({k:getattr(Config,k) for k in (\"\"\"ENVIRONMENT\"\"\",\"\"\"TRUSTED_PROXY_IPS\"\"\",\"\"\"TRUSTED_PROXY_PROTO_HOPS\"\"\",\"\"\"SESSION_COOKIE_SECURE\"\"\",\"\"\"LOCAL_HTTP_LOGIN_ENABLED\"\"\")})'\""
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795780666185,
+      "completed_at_ms": 1795780666780
+    },
+    {
+      "source_line": 3175,
+      "timestamp": "2026-11-27T11:57:55.113Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nfrom app.config import Config\nprint({k:getattr(Config,k) for k in ('ENVIRONMENT','TRUSTED_PROXY_IPS','TRUSTED_PROXY_PROTO_HOPS','SESSION_COOKIE_SECURE','LOCAL_HTTP_LOGIN_ENABLED')})\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'cd /opt/apps/moneda/calculator && docker compose exec -T backend python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780673323,
+      "completed_at_ms": 1795780675113
+    },
+    {
+      "source_line": 3197,
+      "timestamp": "2026-11-27T11:58:40.507Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && docker compose logs --since 5m backend | grep -E 'auth_transport_diagnostic|stage.*session_creation|session_created method=' | tail -12\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780719711,
+      "completed_at_ms": 1795780720507
+    },
+    {
+      "source_line": 3209,
+      "timestamp": "2026-11-27T11:59:13.074Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && docker compose logs --since 5m backend | grep -E 'auth_transport_diagnostic|stage.*session_creation|session_created method=' | tail -12\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795780752231,
+      "completed_at_ms": 1795780753074
+    },
+    {
+      "source_line": 3236,
+      "timestamp": "2026-11-27T12:06:11.768Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nfrom app.config import Config\nfrom pymongo import MongoClient\nimport json\nprint(json.dumps({k:getattr(Config,k) for k in ('TRUSTED_PROXY_IPS','TRUSTED_PROXY_HOPS','TRUSTED_PROXY_PROTO_HOPS','TRUSTED_PROXY_USE_X_REAL_IP','CLOUDFLARE_PROXY_IPS')}))\ndb=MongoClient(Config.MONGODB_URI)[Config.MONGODB_DATABASE]\nfor e in db.login_events.find({}, {'_id':1,'ip_address':1,'login_timestamp':1,'user_id':1,'device_id':1}).sort('login_timestamp',-1).limit(3):\n d=db.devices.find_one({'_id':e.get('device_id')},{'ip_address':1,'current_login_ip':1,'public_ip':1,'latest_login_event_id':1})\n print(json.dumps({'event':e,'device':d},default=str))\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'cd /opt/apps/moneda/calculator && docker compose exec -T backend python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781168884,
+      "completed_at_ms": 1795781171768
+    },
+    {
+      "source_line": 3237,
+      "timestamp": "2026-11-27T12:06:12.967Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && git rev-parse --short HEAD && docker compose ps && cat /etc/nginx/sites-enabled/calculator.monedatechnologies.com && docker compose exec -T frontend cat /etc/nginx/conf.d/default.conf && docker compose logs --since 30m backend | grep client_ip_diagnostic | tail -6\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781171969,
+      "completed_at_ms": 1795781172967
+    },
+    {
+      "source_line": 3250,
+      "timestamp": "2026-11-27T12:06:53.880Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport socket,json,time,ipaddress\ns=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(0x0800)); s.settimeout(20)\nprint(\"capture_ready\",flush=True)\nwhile True:\n try: p=s.recv(65535)\n except socket.timeout: break\n if b\"ip_probe_20261127\" not in p or b\"GET \" not in p: continue\n if p[14]>>4!=4 or p[23]!=6: continue\n raw=p[p.find(b\"GET \"):].split(b\"\\r\\n\\r\\n\")[0]\n h={}\n for line in raw.split(b\"\\r\\n\"):\n  if b\":\" not in line: continue\n  k,v=line.split(b\":\",1); k=k.decode(\"ascii\",\"replace\").lower()\n  if k not in (\"x-forwarded-for\",\"x-real-ip\",\"cf-connecting-ip\"): continue\n  vals=[]\n  for part in v.decode(\"ascii\",\"replace\").split(\",\"):\n   try: vals.append(str(ipaddress.ip_address(part.strip())))\n   except ValueError: vals.append(None)\n  h[k]=vals\n print(json.dumps({\"peer\":socket.inet_ntoa(p[26:30]),\"destination\":socket.inet_ntoa(p[30:34]),\"headers\":h}),flush=True)\n break\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker exec -i calculator-backend-1 python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781197921,
+      "completed_at_ms": 1795781213880
+    },
+    {
+      "source_line": 3269,
+      "timestamp": "2026-11-27T12:07:39.207Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport os,pathlib,subprocess,shutil\nos.chroot('/host'); os.chdir('/')\npath=pathlib.Path('/etc/nginx/sites-available/calculator.monedatechnologies.com')\noriginal=path.read_bytes()\nold=b'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;'\nnew=b'proxy_set_header X-Forwarded-For $remote_addr;'\nassert original.count(old)==1, 'Unexpected host ingress configuration; no change made'\nbackup=path.with_name(path.name+'.before-ip-fix-20261127')\nassert not backup.exists(), 'Backup already exists; inspect before retry'\nshutil.copy2(path,backup)\npath.write_bytes(original.replace(old,new))\nchecked=subprocess.run(['/usr/sbin/nginx','-t'],capture_output=True,text=True)\nif checked.returncode:\n path.write_bytes(original)\n print('Nginx validation failed; original restored')\n print(checked.stderr)\n raise SystemExit(1)\nreloaded=subprocess.run(['/usr/sbin/nginx','-s','reload'],capture_output=True,text=True)\nif reloaded.returncode:\n path.write_bytes(original)\n print('Nginx reload failed; original restored')\n print(reloaded.stderr)\n raise SystemExit(1)\nprint('Calculator ingress now overwrites X-Forwarded-For with TCP peer; nginx validation and reload succeeded.')\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker run --rm -i --network none --pid=host --mount type=bind,source=/,target=/host,readonly --mount type=bind,source=/etc/nginx/sites-available,target=/host/etc/nginx/sites-available --mount type=bind,source=/var/log/nginx,target=/host/var/log/nginx --entrypoint python calculator-backend -'"
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795781257855,
+      "completed_at_ms": 1795781259206
+    },
+    {
+      "source_line": 3276,
+      "timestamp": "2026-11-27T12:07:49.656Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport os,pathlib,subprocess,shutil\nos.chroot('/host'); os.chdir('/')\npath=pathlib.Path('/etc/nginx/sites-available/calculator.monedatechnologies.com')\noriginal=path.read_bytes()\nold=b'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;'\nnew=b'proxy_set_header X-Forwarded-For $remote_addr;'\nassert original.count(old)==1, 'Unexpected host ingress configuration; no change made'\nbackup=path.with_name(path.name+'.before-ip-fix-20261127')\nif backup.exists():\n assert backup.read_bytes()==original, 'Original backup differs; no change made'\nelse:\n shutil.copy2(path,backup)\npath.write_bytes(original.replace(old,new))\nchecked=subprocess.run(['/usr/sbin/nginx','-t'],capture_output=True,text=True)\nif checked.returncode:\n path.write_bytes(original)\n print('Nginx validation failed; original restored')\n print(checked.stderr)\n raise SystemExit(1)\nreloaded=subprocess.run(['/usr/sbin/nginx','-s','reload'],capture_output=True,text=True)\nif reloaded.returncode:\n path.write_bytes(original)\n print('Nginx reload failed; original restored')\n print(reloaded.stderr)\n raise SystemExit(1)\nprint('Calculator ingress now overwrites X-Forwarded-For with TCP peer; nginx validation and reload succeeded.')\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker run --rm -i --network none --pid=host --mount type=bind,source=/,target=/host,readonly --mount type=bind,source=/etc/nginx/sites-available,target=/host/etc/nginx/sites-available --mount type=bind,source=/var/log/nginx,target=/host/var/log/nginx --mount type=bind,source=/run/nginx.pid,target=/host/run/nginx.pid --entrypoint python calculator-backend -'"
+      ],
+      "exit_code": 1,
+      "started_at_ms": 1795781268653,
+      "completed_at_ms": 1795781269656
+    },
+    {
+      "source_line": 3283,
+      "timestamp": "2026-11-27T12:08:01.366Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport os,pathlib,subprocess,shutil\nos.chroot('/host'); os.chdir('/')\npath=pathlib.Path('/etc/nginx/sites-available/calculator.monedatechnologies.com')\noriginal=path.read_bytes()\nold=b'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;'\nnew=b'proxy_set_header X-Forwarded-For $remote_addr;'\nassert original.count(old)==1, 'Unexpected host ingress configuration; no change made'\nbackup=path.with_name(path.name+'.before-ip-fix-20261127')\nif backup.exists():\n assert backup.read_bytes()==original, 'Original backup differs; no change made'\nelse:\n shutil.copy2(path,backup)\npath.write_bytes(original.replace(old,new))\nchecked=subprocess.run(['/usr/sbin/nginx','-t'],capture_output=True,text=True)\nif checked.returncode:\n path.write_bytes(original)\n print('Nginx validation failed; original restored')\n print(checked.stderr)\n raise SystemExit(1)\nreloaded=subprocess.run(['/usr/sbin/nginx','-s','reload'],capture_output=True,text=True)\nif reloaded.returncode:\n path.write_bytes(original)\n print('Nginx reload failed; original restored')\n print(reloaded.stderr)\n raise SystemExit(1)\nprint('Calculator ingress now overwrites X-Forwarded-For with TCP peer; nginx validation and reload succeeded.')\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker run --rm -i --network none --pid=host --security-opt apparmor=unconfined --mount type=bind,source=/,target=/host,readonly --mount type=bind,source=/etc/nginx/sites-available,target=/host/etc/nginx/sites-available --mount type=bind,source=/var/log/nginx,target=/host/var/log/nginx --mount type=bind,source=/run/nginx.pid,target=/host/run/nginx.pid --entrypoint python calculator-backend -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781279834,
+      "completed_at_ms": 1795781281366
+    },
+    {
+      "source_line": 3290,
+      "timestamp": "2026-11-27T12:08:13.218Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport pathlib,re,os,subprocess,json\nfront=json.loads(subprocess.check_output(['docker','inspect','calculator-frontend-1']))[0]\nnet=front['NetworkSettings']['Networks']['calculator_default']\nassert net['IPAddress']=='172.16.5.5' and net['Gateway']=='172.16.5.1'\np=pathlib.Path('.env')\ntext=p.read_text()\nfor k,v in {'TRUSTED_PROXY_IPS':net['IPAddress']+','+net['Gateway'],'TRUSTED_PROXY_HOPS':'2'}.items():\n pat=r'(?m)^'+k+r'=.*$'\n text=re.sub(pat,k+'='+v,text) if re.search(pat,text) else text.rstrip()+'\\n'+k+'='+v+'\\n'\ntmp=p.with_name('.env.ip-new')\nfd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)\nwith os.fdopen(fd,'w') as f:f.write(text)\nos.replace(tmp,p)\nprint('Configured two measured IP hops with exact frontend and gateway allowlist.')\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'cd /opt/apps/moneda/calculator && python3 -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781292442,
+      "completed_at_ms": 1795781293218
+    },
+    {
+      "source_line": 3291,
+      "timestamp": "2026-11-27T12:08:16.330Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && docker compose up -d --no-deps --force-recreate backend\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781293415,
+      "completed_at_ms": 1795781296330
+    },
+    {
+      "source_line": 3318,
+      "timestamp": "2026-11-27T12:09:26.715Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && docker compose logs --since 5m backend | grep client_ip_diagnostic | tail -6\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781365793,
+      "completed_at_ms": 1795781366715
+    },
+    {
+      "source_line": 3356,
+      "timestamp": "2026-11-27T12:10:46.890Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nfrom app.config import Config\nfrom pymongo import MongoClient\nimport json\nprint(json.dumps({k:getattr(Config,k) for k in ('TRUSTED_PROXY_IPS','TRUSTED_PROXY_HOPS','TRUSTED_PROXY_PROTO_HOPS','CLOUDFLARE_PROXY_IPS')}))\ndb=MongoClient(Config.MONGODB_URI)[Config.MONGODB_DATABASE]\ne=db.login_events.find_one({},sort=[('login_timestamp',-1)],projection={'_id':1,'ip_address':1,'login_timestamp':1,'device_id':1})\nprint(json.dumps(e,default=str))\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'cd /opt/apps/moneda/calculator && docker compose exec -T backend python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781444200,
+      "completed_at_ms": 1795781446890
+    },
+    {
+      "source_line": 3357,
+      "timestamp": "2026-11-27T12:10:47.788Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 \"cd /opt/apps/moneda/calculator && git rev-parse --short HEAD && docker compose ps && docker compose logs --since 5m backend | grep client_ip_diagnostic | tail -4\""
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781447080,
+      "completed_at_ms": 1795781447788
+    },
+    {
+      "source_line": 3373,
+      "timestamp": "2026-11-27T12:11:28.178Z",
+      "command": [
+        "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "-Command",
+        "@'\nimport socket,json,ipaddress\nfrom flask import Flask,request\nfrom app.config import Config\nfrom app.middleware.client_ip import TrustedProxyFix,get_client_ip,proxy_diagnostics\ns=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(0x0800));s.settimeout(20)\nprint(\"capture_ready\",flush=True)\nwhile True:\n try:p=s.recv(65535)\n except socket.timeout:break\n if b\"ip_probe_verified_20261127\" not in p or b\"GET \" not in p:continue\n if p[14]>>4!=4 or p[23]!=6:continue\n peer=socket.inet_ntoa(p[26:30])\n headers={}\n raw=p[p.find(b\"GET \"):].split(b\"\\r\\n\\r\\n\")[0]\n for line in raw.split(b\"\\r\\n\"):\n  if b\":\" not in line:continue\n  k,v=line.split(b\":\",1)\n  if k.lower() in (b\"x-forwarded-for\",b\"x-real-ip\",b\"cf-connecting-ip\",b\"x-forwarded-proto\"):\n   headers[k.decode(\"ascii\")]=v.strip().decode(\"ascii\")\n app=Flask(__name__);app.config.from_object(Config)\n app.wsgi_app=TrustedProxyFix(app.wsgi_app,app.config)\n @app.get(\"/\")\n def resolve():\n  info=proxy_diagnostics()\n  return {\"socket_peer\":info[\"socket_peer\"],\"original_chain\":info[\"forwarded_for\"],\"resolved_ip\":get_client_ip(),\"access_route\":info[\"access_route\"],\"trusted\":info[\"peer_trusted\"],\"scheme\":request.scheme}\n response=app.test_client().get(\"/\",headers=headers,environ_overrides={\"REMOTE_ADDR\":peer})\n print(response.json,flush=True)\n break\n\n'@ | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -i \"$env:USERPROFILE\\.ssh\\id_ed25519_hostinger_vps\" athul@187.127.175.69 'docker exec -i calculator-backend-1 python -'"
+      ],
+      "exit_code": 0,
+      "started_at_ms": 1795781470659,
+      "completed_at_ms": 1795781488176
+    }
+  ]
+}

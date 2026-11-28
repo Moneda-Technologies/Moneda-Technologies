@@ -1,6 +1,7 @@
 """Atomic account erasure; business documents and audit records are retained."""
 import copy
 from app.repositories.store import MemoryStore, utcnow
+from app.admin.user_policy import UserPolicyError, require_superadmin
 
 
 class DeletionRejected(ValueError):
@@ -9,6 +10,10 @@ class DeletionRejected(ValueError):
 
 def delete_user(store, user_id, actor_id):
     def execute(find, rows, remove, update, insert):
+        try:
+            require_superadmin(find("users", {"_id": actor_id}))
+        except UserPolicyError as exc:
+            raise DeletionRejected(str(exc)) from exc
         target = find("users", {"_id": user_id})
         if not target:
             raise DeletionRejected("User not found")

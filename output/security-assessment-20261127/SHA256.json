@@ -1,0 +1,11 @@
+{
+  "collect.py": "5872a32b6c607f4b366d19f64bb4d17e257e05de03211273eff0e075c125b424",
+  "github-deploy-runs.json": "f7e2a03f1fbe008a7e2af7a9072de4fb2738bbb40339f6f87ee84891cd33f832",
+  "github-secrets-metadata.json": "76c27e3fc711641c49a250b089a77e5138058f2760c98beb11f07dc699dd71e5",
+  "host-access-refresh.json": "917c98b9a021c602a067da5fc8092a82b310a78192f6a0731a303df2b768ad0c",
+  "integrity-and-env-consistency.json": "69faeee4ab76bcea2eee8fa9285d69546ecb35663075cb2eca5e2a8b29dcc5c0",
+  "key-restrictions-and-image-origin.json": "f5fbf30139b291e14445fe4b9fef7dbc10f5c160efd71791b1e8c137ba60e7d0",
+  "local-source-provenance.json": "ceeaad80089d460d5b8a68a550778c415ad1689a97fc3d3a13cc5617bba578a2",
+  "safe-runtime-inventory.json": "7e8ad997169cca95ee10486bd5378242b2d3f3dd4ee8840659ea7c48312f774a",
+  "../../docs/security/moneda-production-incident-assessment.md": "197db4d549ac1e0f4b8a15a98c4ed41ca7b680dc56367ce31e2ce40ecdc94018"
+}
