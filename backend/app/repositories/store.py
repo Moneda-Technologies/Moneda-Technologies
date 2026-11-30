@@ -487,6 +487,10 @@ class MongoStore:
                 return
 
     def _indexes(self) -> None:
+        self._create_index("auth_sessions", [("user_id", ASCENDING), ("state", ASCENDING), ("expires_at", ASCENDING)])
+        self._create_index("auth_sessions", [("user_id", ASCENDING), ("device_id", ASCENDING)])
+        # Sessions remain historical records; expiry is enforced in queries,
+        # not by deleting the evidence through a TTL index.
         self._create_index("users", "email", unique=True)
         self._create_index("users", "username", unique=True, sparse=True)
         self._create_index("users", "username_normalized", unique=True, sparse=True)

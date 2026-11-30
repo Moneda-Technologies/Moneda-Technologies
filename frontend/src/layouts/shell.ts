@@ -167,7 +167,7 @@ export function renderShell(): HTMLElement {
           ${state.customers.length ? `<label class="compact-select customer-select"><span>Customer</span><select id="company-switcher" aria-label="Select customer"><option value="" ${!state.activeCustomerId ? "selected" : ""}>${hasGlobalCustomerScope ? "All Customers" : "All Assigned Customers"}</option>${customerOptions.map((customer) => `<option value="${customer.customer_id ?? customer._id}" ${(customer.customer_id ?? customer._id) === state.activeCustomerId ? "selected" : ""}>${escapeHtml(customer.company_name ?? customer.name)}</option>`).join("")}</select></label>` : '<a class="select-company-action" href="/customer-selection" data-route="/customer-selection"><i data-lucide="building-2"></i>Select Customer</a>'}
           <div class="currency-fx-control" data-fx-control><label class="compact-select currency-select"><span>Display Currency</span><select id="currency-switcher" aria-label="Select display currency" aria-describedby="fx-popover">${["EUR", "USD", "INR"].map((currency) => `<option ${currency === state.currency ? "selected" : ""}>${currency}</option>`).join("")}</select></label><div id="fx-popover" class="fx-popover" role="tooltip" aria-label="Foreign exchange rates"></div></div>
           <div class="notification-control"><button class="icon-button" id="notification-button" aria-label="Notifications" title="Notifications" aria-expanded="false"><i data-lucide="bell"></i><span class="notification-dot" data-notification-count>${state.notificationCount || ""}</span></button><div id="notification-popover" class="notification-popover" role="dialog" aria-label="Notifications" hidden></div></div>
-          <div class="user-menu-control"><button class="avatar avatar-button" id="user-menu-button" aria-label="Open user menu" aria-expanded="false">${userAvatar(state.user, "small")}</button><div id="user-menu" class="user-menu" role="menu" hidden><div class="user-menu-head"><strong>${escapeHtml(state.user?.name ?? "User")}</strong><span>${escapeHtml(state.user?.role_display_name ?? "User")}</span></div><a href="/profile" data-route="/profile" role="menuitem"><i data-lucide="user-round"></i>Profile</a><button type="button" data-open-notifications role="menuitem"><i data-lucide="bell"></i>Notifications</button><div class="user-menu-divider"></div><button type="button" data-sign-out role="menuitem"><i data-lucide="log-out"></i>Sign out</button></div></div>
+          <div class="user-menu-control"><button class="avatar avatar-button" id="user-menu-button" aria-label="Open user menu" aria-expanded="false">${userAvatar(state.user, "small")}</button><div id="user-menu" class="user-menu" role="menu" hidden><div class="user-menu-head"><strong>${escapeHtml(state.user?.name ?? "User")}</strong><span>${escapeHtml(state.user?.role_display_name ?? "User")}</span></div><a href="/my-devices" data-route="/my-devices" role="menuitem"><i data-lucide="monitor-smartphone"></i>My Devices</a><a href="/profile" data-route="/profile" role="menuitem"><i data-lucide="user-round"></i>Profile</a><button type="button" data-open-notifications role="menuitem"><i data-lucide="bell"></i>Notifications</button><div class="user-menu-divider"></div><button type="button" data-sign-out role="menuitem"><i data-lucide="log-out"></i>Sign out</button></div></div>
         </div>
       </header>
       <main id="main-content" tabindex="-1"><div class="page-loading"><span></span><p>Loading workspace…</p></div></main>
@@ -443,6 +443,11 @@ export function renderShell(): HTMLElement {
         appStore.set({ notificationCount: result.unread });
         const badge = root.querySelector<HTMLElement>("[data-notification-count]"); if (badge) badge.textContent = result.unread ? String(result.unread) : "";
         renderNotifications();
+        if (found?.device_id) {
+          const own = String(found.target_user_id || appStore.state.user?._id || "");
+          const workspace = appStore.state.user?.role_id === "superadmin" ? "/login-devices" : "/my-devices";
+          window.dispatchEvent(new CustomEvent("moneda:navigate", { detail: `${workspace}?user_id=${encodeURIComponent(own)}&device_id=${encodeURIComponent(String(found.device_id))}&tab=pending` }));
+        } else if (found?.type === "device_session") window.dispatchEvent(new CustomEvent("moneda:navigate", { detail: "/my-devices" }));
       }));
       notificationPopover.querySelector<HTMLButtonElement>("[data-mark-all]")?.addEventListener("click", async () => {
         await Promise.all(result.items.filter((row) => !row.read).map((row) => profileApi.markNotificationRead(String(row._id ?? row.id)).catch(() => undefined)));
@@ -485,7 +490,21 @@ export function renderShell(): HTMLElement {
       });
     };
     renderNotifications();
-    notificationButton?.addEventListener("click", () => { const open = !notificationPopover?.hidden; if (notificationPopover) notificationPopover.hidden = open; notificationButton.setAttribute("aria-expanded", String(!open)); });
+    const refreshNotifications = async () => {
+      if (!root.isConnected) { window.clearInterval(notificationTimer); return; }
+      if (document.hidden) return;
+      try {
+        const latest = await profileApi.notifications();
+        result.items.splice(0, result.items.length, ...latest.items);
+        result.unread = latest.unread;
+        appStore.set({ notificationCount: latest.unread });
+        const badge = root.querySelector<HTMLElement>("[data-notification-count]");
+        if (badge) badge.textContent = latest.unread ? String(latest.unread) : "";
+        renderNotifications();
+      } catch { /* Existing notifications remain readable during a transient failure. */ }
+    };
+    const notificationTimer = window.setInterval(() => void refreshNotifications(), 15000);
+    notificationButton?.addEventListener("click", () => { void refreshNotifications(); const open = !notificationPopover?.hidden; if (notificationPopover) notificationPopover.hidden = open; notificationButton.setAttribute("aria-expanded", String(!open)); });
     document.addEventListener("click", (event) => { if (!root.isConnected) return; const target = event.target as Node; if (!root.querySelector(".notification-control")?.contains(target) && notificationPopover) { notificationPopover.hidden = true; notificationButton?.setAttribute("aria-expanded", "false"); } });
   }).catch(() => {
     const notificationPopover = root.querySelector<HTMLElement>("#notification-popover");

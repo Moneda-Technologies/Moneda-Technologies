@@ -210,6 +210,9 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
             },
         }, message, status=200 if status == "healthy" else 503)
 
+    from app.devices.migration import initialize_device_limits
+    initialize_device_limits(store)
+
     from app.admin.routes import bp as admin_bp
     from app.api.system import bp as system_bp
     from app.auth.routes import bp as auth_bp
@@ -311,6 +314,12 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
+
+    from app.devices.lifecycle import LifecycleError
+
+    @app.errorhandler(LifecycleError)
+    def lifecycle_error(exc):
+        return failure(str(exc), status=exc.status, error="device_lifecycle_conflict")
 
     @app.errorhandler(404)
     def not_found(_error):

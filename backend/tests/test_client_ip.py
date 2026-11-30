@@ -101,12 +101,13 @@ def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch,
         assert not {"token_hash", "login_approval", "approval_token_hash"}.intersection(response.json["data"])
         device = store.find_one("devices", {"user_id": "ip-user"})
         assert device["ip_address"] == device["public_ip"] == device["last_ip"] == ip
-        assert device["device_history"][-1]["ip_address"] == ip
+        latest_login = [event for event in device["device_history"] if event["action"] == "DEVICE_LOGIN_ATTEMPT"][-1]
+        assert latest_login["ip_address"] == ip
         login_event = store.find_one("login_events", {"_id": device["latest_login_event_id"]})
         assert login_event["ip_address"] == ip
         inspector = app.test_client()
-        with inspector.session_transaction() as admin_session:
-            admin_session["user_id"] = "user-demo-admin"
+        from auth_helpers import seed_authenticated_session, security_headers
+        seed_authenticated_session(app, inspector, "user-demo-admin")
         dashboard = inspector.get("/api/v1/admin/users/ip-user/devices")
         assert dashboard.status_code == 200
         assert dashboard.json["data"]["items"][0]["ip_address"] == ip
@@ -122,8 +123,7 @@ def test_login_ip_consistent_through_storage_history_and_email(app, monkeypatch,
             attempt = store.list("login_approvals", {"user_id": "ip-user"}, limit=100)[0][0]
             assert attempt["ip_address"] == ip
             token = re.search(r"/device-approval/([^?'\"]+)", email["html"]).group(1)
-            assert client.post("/api/v1/auth/logout", json={}).status_code == 200
-            decision = app.test_client().post(f"/api/v1/device-approval/{token}", json={"action": "approve"})
+            decision = inspector.post(f"/api/v1/device-approval/{token}", json={"action": "approve"}, headers=security_headers(inspector))
             assert decision.status_code == 200
             role = "approved-user"
     device = store.find_one("devices", {"user_id": "ip-user"})
@@ -249,13 +249,20 @@ def test_device_activity_preserves_login_snapshot_and_valid_activity_ip(app):
     from app.devices.service import touch_current_device_activity
     store = app.extensions["store"]
     device = store.insert_one("devices", {"user_id": "user-demo-admin", "device_status": "approved",
+        "token_hash": "synthetic-activity-credential",
         "ip_address": "8.8.8.8", "current_login_ip": "8.8.8.8", "last_activity_ip": "8.8.8.8",
         "last_seen_at": utcnow() - timedelta(hours=1)})
+    from app.devices.lifecycle import create_session
+    from flask import session
+    with app.test_request_context("/"):
+        session.update(user_id="user-demo-admin", device_id=device["_id"])
+        create_session(store.find_one("users", {"_id": "user-demo-admin"}), device)
+        session_values = dict(session)
     for peer in ("8.8.4.4", "127.0.0.1"):
         store.update_one("devices", {"_id": device["_id"]}, {"last_seen_at": utcnow() - timedelta(hours=1)})
         with app.test_request_context("/", environ_overrides={"REMOTE_ADDR": peer}):
             from flask import session
-            session.update(user_id="user-demo-admin", device_id=device["_id"])
+            session.update(session_values)
             touch_current_device_activity()
         saved = store.find_one("devices", {"_id": device["_id"]})
         assert saved["last_activity_ip"] == "8.8.4.4"
@@ -301,11 +308,10 @@ def test_proxy_diagnostics_requires_superadmin_and_does_not_cache(app):
     assert client.get(path).status_code == 401
     store = app.extensions["store"]
     store.insert_one("users", {"_id": "ip-admin", "role_id": "admin", "active": True})
-    with client.session_transaction() as session:
-        session["user_id"] = "ip-admin"
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(app, client, "ip-admin")
     assert client.get(path).status_code == 403
-    with client.session_transaction() as session:
-        session["user_id"] = "user-demo-admin"
+    seed_authenticated_session(app, client, "user-demo-admin")
     response = client.get(path, headers={"X-Forwarded-For": "garbage, 8.8.8.8", "Authorization": "secret-must-not-return"})
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"

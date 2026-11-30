@@ -54,9 +54,17 @@ def _history_entry(action: str, device: dict[str, Any], *, previous_status: str 
         "timestamp": timestamp or utcnow(),
         "ip_address": get_client_ip() if action == "DEVICE_LOGIN_ATTEMPT" else device.get("ip_address"),
         "login_event_id": device.get("latest_login_event_id"),
+        "session_id": session.get("auth_session_id"),
     }
     if reason:
         entry["reason"] = reason
+    if action == "DEVICE_LOGIN_ATTEMPT":
+        # Snapshot only this event's observed metadata. Never backfill old
+        # history from a device's subsequently updated browser or IP.
+        entry.update({key: device.get(key) for key in (
+            "browser_name", "browser_version", "os_name", "os_version",
+            "declared_device_type", "device_display_name",
+        )})
     return entry
 
 
@@ -66,14 +74,13 @@ def _append_history(device: dict[str, Any], entry: dict[str, Any]) -> list[dict[
 
 def device_approval_exempt(user: dict[str, Any]) -> bool:
     """Use the authenticated server-side role, never request role values."""
-    return str(user.get("role_id") or "") in {"admin", "superadmin"}
+    return str(user.get("role_id") or "") == "superadmin"
 
 
 def policy_for(user: dict[str, Any]) -> str:
-    # Admin and Superadmin bypass only the device approval workflow.
-    # Account activation is checked by authentication before this policy.
-    # This is enforced server-side and
-    # cannot be changed by frontend state or a user-supplied policy value.
+    # Compatibility metadata for existing clients. Activation and the Admin
+    # first-device exception are authoritative in lifecycle.create_session.
+    # This value alone never grants application access.
     if device_approval_exempt(user):
         return "any_authorized_device"
     default = current_app.config.get("DEVICE_ACCESS_MODE", "approved_devices_only")
@@ -173,6 +180,7 @@ def _create_login_approval(user: dict[str, Any], device: dict[str, Any], *, now=
         "ip_address": device.get("ip_address"),
         "location": device.get("location"),
         "login_event_id": device.get("latest_login_event_id"),
+        "session_id": session.get("auth_session_id"),
     })
     current_app.extensions["store"].update_one("devices", {"_id": device["_id"]}, {
         "approval_request_id": attempt_id,
@@ -244,11 +252,6 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
             "device_history": existing_history,
         })
         existing = store.find_one("devices", {"_id": existing["_id"]}) or existing
-    if existing and existing.get("device_status") == PENDING and device_approval_exempt(user):
-        # Resolve legacy pending records before any approval or notification.
-        approved = {"device_status": APPROVED, "approval_state": APPROVAL_APPROVED,
-                    "approval_required": False, "approved_at": now}
-        existing = store.update_one("devices", {"_id": existing["_id"], "device_status": PENDING}, approved) or store.find_one("devices", {"_id": existing["_id"]}) or existing
     if existing:
         if existing.get("device_status") != REVOKED:
             existing = store.update_one("devices", {"_id": existing["_id"]}, {
@@ -267,16 +270,8 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
         store.update_one("devices", {"_id": existing["_id"]}, {
             "last_seen_at": now, "device_history": device["device_history"],
         })
-        if device.get("device_status") == PENDING:
-            # Every authenticated pending login gets its own server-side
-            # transaction.  This prevents one browser attempt from replacing
-            # or authorizing a different attempt.
-            attempt, _ = _create_login_approval(user, device, now=now)
-            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]}), **event_fields}
-            device["login_approval"] = attempt
-            _notify_superadmins(user, device, attempt=attempt)
     else:
-        status = APPROVED if policy_for(user) == "any_authorized_device" else PENDING
+        status = PENDING
         candidate = {
             "_id": str(uuid4()),
             "user_id": user_id, "token_hash": token_hash, "device_ref": f"DVC-{secrets.token_hex(4).upper()}",
@@ -294,6 +289,15 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
             "approved_at": now if status == APPROVED else None,
             "device_history": [],
         }
+        declared = (request.get_json(silent=True) or {}).get("device_info") or {}
+        if isinstance(declared, dict):
+            kind = declared.get("declared_device_type") or "Other"
+            name = declared.get("device_display_name") or ""
+            from app.devices.management import DEVICE_TYPES
+            if not isinstance(kind, str) or kind not in DEVICE_TYPES or not isinstance(name, str) or len(name) > 80:
+                from app.devices.lifecycle import LifecycleError
+                raise LifecycleError("Choose a valid device type and a name of at most 80 characters", 422)
+            candidate.update(declared_device_type=kind, device_display_name=name.strip())
         try:
             device = store.upsert_one("devices", {"user_id": user_id, "token_hash": token_hash}, candidate)
         except DuplicateKeyError:
@@ -312,10 +316,6 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
             audit("device_approval_requested", "device", str(device["_id"]), {"user_id": user_id})
             device["device_history"].append(_history_entry("DEVICE_APPROVAL_REQUESTED", device, previous_status=status, new_status=PENDING))
             store.update_one("devices", {"_id": device["_id"]}, {"device_history": device["device_history"]})
-            attempt, _ = _create_login_approval(user, device, now=now)
-            device = {**device, **current_app.extensions["store"].find_one("devices", {"_id": device["_id"]}), **event_fields}
-            device["login_approval"] = attempt
-            _notify_superadmins(user, device, attempt=attempt)
     saved_device = store.find_one("devices", {"_id": device["_id"]}) or {}
     log_ip_capture(stored=bool(public_ip and saved_device.get("ip_address") == public_ip), stage="device")
     return {**device, **saved_device}
@@ -323,6 +323,12 @@ def ensure_login_device(user: dict[str, Any]) -> dict[str, Any]:
 
 def establish_device_session(user: dict[str, Any]) -> dict[str, Any]:
     device = ensure_login_device(user)
+    from app.devices.lifecycle import create_session
+    device = {**device, **create_session(user, device)}
+    if device.get("device_status") == PENDING:
+        attempt, _ = _create_login_approval(user, device)
+        device["login_approval"] = attempt
+        _notify_superadmins(user, device, attempt=attempt)
     status = str(device.get("device_status") or PENDING)
     session["device_id"] = device["_id"]
     session["device_status"] = status
@@ -355,11 +361,17 @@ def touch_current_device_activity() -> None:
     device = store.find_one("devices", {"_id": device_id, "user_id": user_id})
     if not device or str(device.get("device_status") or "") != APPROVED:
         return
+    from app.devices.lifecycle import validated_session
+    user = store.find_one("users", {"_id": user_id, "active": True})
+    live = validated_session(user) if user else None
+    if not live or live.get("state") != "active":
+        return
     now = utcnow()
     last_seen = ensure_utc(device.get("last_seen_at") or device.get("last_activity_at"))
     interval = int(current_app.config.get("DEVICE_ACTIVITY_WRITE_INTERVAL_SECONDS", 60))
     if last_seen and (now - last_seen).total_seconds() < interval:
         return
+    store.update_one("auth_sessions", {"_id": session.get("auth_session_id"), "user_id": user_id, "device_id": device_id, "state": "active"}, {"last_activity_at": now})
     store.update_one("devices", {"_id": device_id, "user_id": user_id, "device_status": APPROVED}, {
         "last_seen_at": now, "last_activity_at": now,
         **({"last_activity_ip": get_client_ip()} if get_client_ip() else {}),
@@ -371,13 +383,12 @@ def device_access_status(user: dict[str, Any] | None = None) -> dict[str, Any]:
     device = current_device(user)
     explicit_block = (device or {}).get("device_status") in {DENIED, REVOKED}
     missing_binding = bool(session.get("device_id") and not device)
-    if not explicit_block and not missing_binding and policy_for(user) == "any_authorized_device":
-        device = device or {}
-        return {"device_status": APPROVED, "application_access": True, "ip_address": device_ip(device)}
+    from app.devices.lifecycle import validated_session
+    live_session = validated_session(user) if user.get("_id") else None
     # A stale session status cannot authenticate a missing/foreign device.
     status = str((device or {}).get("device_status") or PENDING)
     return {
-        "device_status": status, "application_access": status == APPROVED,
+        "device_status": status, "application_access": status == APPROVED and bool(live_session and live_session.get("state") == "active"),
         "approval_request_id": (device or {}).get("approval_request_id"),
         "approval_state": (device or {}).get("approval_state"),
         "login_approval_id": session.get("login_approval_id"),
@@ -408,7 +419,7 @@ def safe_device(row: dict[str, Any], *, current_session: bool = False, include_p
     public_ref = row.get("device_ref") or f"device-{hashlib.sha256(str(row.get('_id', '')).encode()).hexdigest()[:16]}"
     history = []
     for item in row.get("device_history") or []:
-        entry = {key: item.get(key) for key in ("action", "previous_status", "new_status", "reason", "timestamp")}
+        entry = {key: item.get(key) for key in ("action", "previous_status", "new_status", "reason", "timestamp", "actor_user_id", "session_id", "replacement_session_id", "replacement_device_id", "browser_name", "browser_version", "os_name", "os_version", "declared_device_type", "device_display_name")}
         if include_public_ip:
             entry["ip_address"] = normalize_public_ip(item.get("ip_address"))
             entry["location_report"] = retained_location(item.get("login_event_id"), row.get("user_id"), row.get("_id"))
@@ -436,10 +447,12 @@ def safe_device(row: dict[str, Any], *, current_session: bool = False, include_p
     location["approximate"] = True
     result = {"device_id": public_ref, "history_ref": public_ref, "created_at": registered_at, "last_activity_at": last_activity_at, "status": status, **{key: row.get(key) for key in (
         "device_name", "device_status", "registered_at", "approved_at", "approved_by_name",
+        "declared_device_type", "device_display_name",
         "denied_at", "denied_by_name", "denial_reason", "last_seen_at", "last_login_at", "last_login_result",
         "browser", "operating_system", "device_type", "revoked_at", "revoked_by_name", "revoke_reason",
         "reinstated_at", "reinstated_by_name", "reinstatement_reason", "previous_status", "new_status",
         "approval_state", "approval_token_expires_at",
+        "approval_request_id",
     )}, "browser_name": browser_name, "browser_version": row.get("browser_version") or "",
         "os_name": os_name, "os_version": row.get("os_version") or "", "approval_required": row.get("approval_required", row.get("device_status") == PENDING),
         "location": location, "city": location.get("city"), "state": location.get("state"),
@@ -473,7 +486,12 @@ def _insert_notifications(user_ids: list[str], *, notification_type: str, title:
     store = current_app.extensions["store"]
     public_ref = str(device.get("device_ref") or "")
     for user_id in dict.fromkeys(str(value) for value in user_ids if value):
+        key = f"{notification_type}:{device.get('latest_login_event_id')}:{device.get('device_status')}"
+        if store.find_one("notifications", {"user_id": user_id, "device_event_key": key}):
+            continue
         store.insert_one("notifications", {
+            "device_event_key": key,
+            "target_user_id": device.get("user_id"), "href": "/login-devices",
             "user_id": user_id, "type": notification_type, "title": title,
             "message": message, "device_id": public_ref or None, "read": False,
             "ip_address": device_ip(device),
@@ -659,8 +677,6 @@ def _notify_superadmins(user: dict[str, Any], device: dict[str, Any], *, reinsta
     action_url = f"{base}/api/v1/device-approval/{quote(token, safe='')}"
     admins, _ = store.list("users", {"role_id": "superadmin", "active": True}, limit=500)
     recipients = [str(row.get("email") or "").strip().lower() for row in admins if row.get("email")]
-    if not recipients:
-        return
     # Approval links are one-time capabilities, so their notification must be
     # idempotent as well. Claim this attempt before sending; duplicate calls
     # (retries, double submits, or repeated handlers) will not send another
@@ -678,6 +694,14 @@ def _notify_superadmins(user: dict[str, Any], device: dict[str, Any], *, reinsta
                 "device approval notification skipped reason=already_sent request_id=%s", request_id,
             )
             return
+    from app.devices.lifecycle import atomic, notice
+    for admin in admins:
+        atomic(store, lambda tx, admin=admin: notice(tx, str(admin["_id"]), f"pending:{attempt.get('_id')}",
+            f"New device approval required — {user.get('name') or 'User'}", device=device,
+            message=f"{device.get('browser_name') or 'Browser'} · {device.get('os_name') or 'Unknown OS'} · {device.get('declared_device_type') or 'Other'}",
+            kind="device_approval_required"))
+    if not recipients:
+        return
     from html import escape
     browser = escape(str(updated.get("browser") or "Browser"))
     operating_system = escape(str(updated.get("operating_system") or "Unknown"))

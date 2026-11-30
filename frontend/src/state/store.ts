@@ -9,8 +9,9 @@ import { ordersPage } from "../pages/orders";
 import { cartPage, quotationPreparationPage, quotationPreviewPage, quotationsPage } from "../pages/quotations";
 import { reportsPage, reportDetailPage } from "../pages/reports";
 import { accountPriceListsPage } from "../pages/account-price-lists";
-import { activityPage, customerAssignmentsPage, loginDevicesPage, rolesPermissionsPage } from "../pages/access-management";
+import { activityPage, customerAssignmentsPage, rolesPermissionsPage } from "../pages/access-management";
 import { PageFactory } from "../router";
+import { devicesWorkspace } from "../pages/devices";
 import type { Company, Currency, Customer, User } from "../types/domain";
 
 export interface AppState {
@@ -132,7 +133,8 @@ export const routes: Record<string, PageFactory> = {
   "/roles-permissions": rolesPermissionsPage,
   "/customer-assignments": customerAssignmentsPage,
   "/activity": activityPage,
-  "/login-devices": loginDevicesPage,
+  "/login-devices": devicesWorkspace,
+  "/my-devices": devicesWorkspace,
   "/admin": adminPage,
   "/price-lists": adminPage,
   "/settings": settingsPage,

@@ -44,6 +44,12 @@ def load_current_user() -> dict[str, Any] | None:
         return None
     user = current_app.extensions["store"].find_one("users", {"_id": user_id, "active": True})
     if user:
+        from app.devices.lifecycle import validated_session
+        if not validated_session(user):
+            session.clear()
+            g.current_user = None
+            return None
+    if user:
         role = current_app.extensions["store"].find_one("roles", {"_id": user.get("role_id")}) or {}
         user["permissions"] = role.get("permissions", [])
         user["role_display_name"] = role.get("display_name", user.get("role_id"))

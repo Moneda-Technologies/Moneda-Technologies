@@ -1,4 +1,5 @@
 import { authApi } from "../api";
+import { ApiError } from "../api/client";
 import { logout } from "../auth/logout";
 import { refreshIcons } from "../components/icons";
 import { escapeHtml } from "../utils/dom";
@@ -20,9 +21,15 @@ export function devicePendingPage(config: { brand_name: string; brand_logo_path:
       if (message) message.textContent = view.message;
       const node = root.querySelector<HTMLElement>("[data-device-status]");
       if (node) node.textContent = `Last checked: ${new Date().toLocaleTimeString()}`;
-      // Keep polling denied/revoked records so an authenticated reinstatement
-      // changes this screen to the pending state without a page refresh.
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        if (timer) window.clearInterval(timer);
+        root.querySelector<HTMLElement>("[data-device-heading]")!.textContent = "Access session ended";
+        root.querySelector<HTMLElement>("[data-device-message]")!.textContent = "This session expired, was revoked or was replaced by another sign-in. Sign in again for the current device decision.";
+        root.querySelector<HTMLElement>("[data-signout]")!.textContent = "Return to sign in";
+        root.querySelector<HTMLElement>("[data-device-status]")!.textContent = "Fresh credentials and GPS consent are required to sign in again.";
+        return;
+      }
       const node = root.querySelector<HTMLElement>("[data-device-status]");
       if (node) node.textContent = "Status could not be refreshed. Retrying shortly.";
     }

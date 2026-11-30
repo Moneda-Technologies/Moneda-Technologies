@@ -320,7 +320,9 @@ def test_signup_completion_establishes_persistent_authenticated_session(app, cli
     })
     assert complete.status_code == 201
     assert complete.json["data"]["authenticated"] is True
-    assert complete.json["data"]["next_step"] == "customer-selection"
+    assert complete.json["data"]["next_step"] == "device-approval-pending"
+    assert client.get("/api/v1/me").json["data"]["application_access"] is False
+    assert client.get("/api/v1/customers").status_code == 403
     assert client.get("/api/v1/me").status_code == 200
 
     cookie = "\n".join(complete.headers.getlist("Set-Cookie"))

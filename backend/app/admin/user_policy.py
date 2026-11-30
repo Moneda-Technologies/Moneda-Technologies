@@ -89,7 +89,9 @@ def save_user_update(store, *, actor_id: str, target: dict[str, Any], changes: d
     if not set(changes).issubset(allowed):
         raise UserPolicyError("Unsupported user update fields", status=422, code="invalid_user_update")
 
-    def execute(find, count, update, insert):
+    from app.devices.lifecycle import Transaction, lock_user, reconcile, initialize_user_limit
+
+    def execute(find, count, update, insert, device_tx):
         actor = find("users", {"_id": actor_id, "active": True}) or {}
         role = find("roles", {"_id": actor.get("role_id")}) or {}
         actor = {**actor, "permissions": role.get("permissions", [])}
@@ -108,18 +110,23 @@ def save_user_update(store, *, actor_id: str, target: dict[str, Any], changes: d
             if count("users", {"role_id": "superadmin", "active": {"$ne": False}}) <= 1:
                 raise UserPolicyError("At least one active Superadmin must remain", status=409, code="last_superadmin")
         update("users", {"_id": actor_id}, {"last_user_management_at": utcnow()})
+        fresh = initialize_user_limit(device_tx, fresh)
         row = update("users", {"_id": fresh["_id"], "role_id": fresh.get("role_id")}, changes)
         if row is None:
             raise UserPolicyError("User role changed; reload before editing", status=409, code="user_update_conflict")
         if fresh.get("role_id") != row.get("role_id"):
             insert("audit_logs", role_change_event(actor, fresh["_id"], fresh.get("role_id"), row.get("role_id")))
+        if fresh.get("role_id") != row.get("role_id") or fresh.get("active") != row.get("active"):
+            if row.get("active") is True and count("auth_sessions", {"user_id": row["_id"]}):
+                updated_user = lock_user(device_tx, row["_id"])
+                reconcile(device_tx, updated_user, actor_id=actor_id)
         return row
 
     if isinstance(store, MemoryStore):
         with store._lock:
             snapshot = copy.deepcopy(store._data)
             try:
-                return execute(store.find_one, store.count, store.update_one, store.insert_one)
+                return execute(store.find_one, store.count, store.update_one, store.insert_one, Transaction(store))
             except Exception:
                 store._data = snapshot
                 raise
@@ -135,5 +142,6 @@ def save_user_update(store, *, actor_id: str, target: dict[str, Any], changes: d
                     q, {"$set": {**v, "updated_at": utcnow()}},
                     return_document=ReturnDocument.AFTER, session=s),
                 lambda c, v: store.db[c].insert_one(v, session=s),
+                Transaction(store, s),
             )
         return session.with_transaction(transaction)

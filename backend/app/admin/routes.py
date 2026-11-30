@@ -926,6 +926,8 @@ def update_product(product_id: str):
 @bp.get("/admin/users")
 @permission_required("users.view")
 def list_users():
+    from app.devices.migration import initialize_device_limits
+    initialize_device_limits(current_app.extensions["store"])
     store = current_app.extensions["store"]
     actor = current_user() or {}
     rows, total = store.list("users", limit=100, sort="name", direction=1)
@@ -969,7 +971,11 @@ def list_users():
         row["assigned_customer_ids"] = [] if global_access else assigned_ids
         row["customer_access_count"] = None if global_access else len(assigned_ids)
         device_rows, _ = store.list("devices", {"user_id": str(row.get("_id"))}, limit=500)
+        from app.devices.lifecycle import Transaction, active_sessions, effective_limit
+        device_tx = Transaction(store)
         row["device_counts"] = {
+            "active": len({entry["device_id"] for entry in active_sessions(device_tx, str(row.get("_id")))}),
+            "limit": effective_limit(row),
             "total": len(device_rows),
             "approved": sum(1 for device in device_rows if device.get("device_status") == APPROVED),
             "pending": sum(1 for device in device_rows if device.get("device_status") == PENDING),
@@ -1052,79 +1058,24 @@ def user_relationships(user_id: str):
 
 
 def _change_device_status(user_id: str, device_id: str, target: str, *, reason: str = ""):
-    store = current_app.extensions["store"]
-    actor = current_user() or {}
-    if str(actor.get("role_id")) != "superadmin":
-        return failure("Only Superadmins can manage trusted devices", status=403)
-    if str(actor.get("_id")) == str(user_id) and str(actor.get("role_id")) != "superadmin":
-        return failure("You cannot approve or revoke your own device", status=403)
-    device = store.find_one("devices", {"device_ref": device_id, "user_id": user_id}) or store.find_one("devices", {"_id": device_id, "user_id": user_id})
-    if not device:
-        return failure("Device not found", status=404)
-    reason = str(reason or "").strip()
-    if target in {DENIED, REVOKED, "reinstated"} and not reason:
-        return failure("A reason is required", status=422, error="decision_reason_required")
-    previous_status = str(device.get("device_status") or PENDING)
-    now = utcnow()
-    expected_statuses = {APPROVED: {PENDING}, DENIED: {PENDING}, "reinstated": {DENIED, REVOKED}, REVOKED: {APPROVED}}.get(target)
-    if expected_statuses and previous_status not in expected_statuses:
-        return failure("This device is not in a state that supports that action", status=409, error="invalid_device_transition")
-    resulting_status = PENDING if target == "reinstated" else target
-    event = "DEVICE_REINSTATED" if target == "reinstated" else "DEVICE_APPROVED" if target == APPROVED else "DEVICE_DENIED" if target == DENIED else "DEVICE_REVOKED"
-    changes: dict[str, Any] = {"device_status": resulting_status, "device_history": _append_history(device, _history_entry(
-        event, device, previous_status=previous_status, new_status=resulting_status,
-        actor_user_id=str(actor.get("_id") or ""), reason=reason or None, timestamp=now,
-    ))}
-    if target == APPROVED:
-        changes.update({"approved_at": now, "approved_by": actor.get("_id"), "approved_by_name": actor.get("name") or actor.get("username"), "revoked_at": None, "revoked_by": None})
-        action = "device_approved"
-    elif target == DENIED:
-        changes.update({"denied_at": now, "denied_by": actor.get("_id"), "denied_by_user_id": actor.get("_id"), "denied_by_name": actor.get("name") or actor.get("username"), "denial_reason": reason, "previous_status": previous_status, "new_status": DENIED})
-        action = "device_rejected"
-    elif target == "reinstated":
-        changes.update({"reinstated_at": now, "reinstated_by": actor.get("_id"), "reinstated_by_user_id": actor.get("_id"), "reinstated_by_name": actor.get("name") or actor.get("username"), "reinstatement_reason": reason, "previous_status": previous_status, "new_status": PENDING})
-        action = "device_reinstated"
-    elif target == REVOKED:
-        changes.update({"revoked_at": now, "revoked_by": actor.get("_id"), "revoked_by_user_id": actor.get("_id"), "revoked_by_name": actor.get("name") or actor.get("username"), "revoke_reason": reason, "previous_status": previous_status, "new_status": REVOKED})
-        action = "device_revoked"
-    else:
-        return failure("Invalid device action", status=422)
-    # Match the current status so simultaneous administrator decisions cannot
-    # overwrite one another. This is the same first-decision-wins rule used by
-    # email approval links.
-    updated = store.update_one("devices", {"_id": device["_id"], "user_id": user_id, "device_status": {"$in": list(expected_statuses or {previous_status})}}, changes)
-    if not updated:
-        return failure("This device status has already changed.", status=409, error="decision_already_completed")
-    if target in {APPROVED, DENIED} and device.get("latest_login_event_id"):
-        store.update_one("login_events", {"_id": device["latest_login_event_id"], "user_id": user_id},
-                         {"approval_result": target, "approval_decided_at": now})
-    audit(event, "device", str(device["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "reason": reason or None, "previous_status": previous_status, "new_status": resulting_status})
-    if target in {DENIED, REVOKED}:
-        audit("DEVICE_SESSION_TERMINATED", "device", str(device["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "reason": reason or None})
-    user = store.find_one("users", {"_id": user_id}) or {}
-    if target == "reinstated":
-        # A reinstated device is pending again and gets a fresh one-time
-        # approval request; it is never silently trusted.
-        attempt, _ = _create_login_approval(user, updated, now=now)
-        updated = {**updated, **store.find_one("devices", {"_id": updated["_id"]})}
-        updated["login_approval"] = attempt
-        _notify_superadmins(user, updated, reinstated=True, attempt=attempt)
-        notify_reinstatement(user, updated, actor_name=str(actor.get("name") or actor.get("username") or "Superadmin"), reason=reason)
-    elif target in {APPROVED, DENIED}:
-        notify_device_decision(user, updated, approved=target == APPROVED, reason=reason)
-    elif target == REVOKED:
-        notify_device_revocation(user, updated)
-    return success(safe_device(updated), "Device reinstated; approval required" if target == "reinstated" else "Device updated")
+    from app.devices.lifecycle import decide_device
+    action = {APPROVED: "approve", DENIED: "deny", REVOKED: "revoke", "reinstated": "reinstate"}.get(target, "")
+    updated = decide_device(user_id, device_id, str((current_user() or {}).get("_id") or ""), action, reason)
+    return success(safe_device(updated), "Device updated")
 
+
+from app.devices.management import csrf_required
 
 @bp.post("/admin/users/<user_id>/devices/<device_id>/approve")
 @permission_required("users.update")
+@csrf_required
 def approve_device(user_id: str, device_id: str):
     return _change_device_status(user_id, device_id, APPROVED)
 
 
 @bp.post("/admin/users/<user_id>/devices/<device_id>/reject")
 @permission_required("users.update")
+@csrf_required
 def reject_device(user_id: str, device_id: str):
     payload = request.get_json(silent=True) or {}
     return _change_device_status(user_id, device_id, DENIED, reason=str(payload.get("reason") or ""))
@@ -1132,6 +1083,7 @@ def reject_device(user_id: str, device_id: str):
 
 @bp.post("/admin/users/<user_id>/devices/<device_id>/reinstate")
 @permission_required("users.update")
+@csrf_required
 def reinstate_device(user_id: str, device_id: str):
     payload = request.get_json(silent=True) or {}
     return _change_device_status(user_id, device_id, "reinstated", reason=str(payload.get("reason") or ""))
@@ -1139,6 +1091,7 @@ def reinstate_device(user_id: str, device_id: str):
 
 @bp.post("/admin/users/<user_id>/devices/<device_id>/revoke")
 @permission_required("users.update")
+@csrf_required
 def revoke_device(user_id: str, device_id: str):
     payload = request.get_json(silent=True) or {}
     return _change_device_status(user_id, device_id, REVOKED, reason=str(payload.get("reason") or ""))
@@ -1146,53 +1099,43 @@ def revoke_device(user_id: str, device_id: str):
 
 @bp.post("/admin/users/<user_id>/devices/revoke-all")
 @permission_required("users.update")
+@csrf_required
 def revoke_all_devices(user_id: str):
-    store = current_app.extensions["store"]
+    from app.devices.lifecycle import atomic, lock_user, end_session, LifecycleError, audit_event, notice
     actor = current_user() or {}
-    protect_superadmin_target(actor, store.find_one("users", {"_id": user_id}) or {})
-    if str(actor.get("_id")) == str(user_id) and str(actor.get("role_id")) != "superadmin":
-        return failure("You cannot revoke your own devices", status=403)
-    rows, _ = store.list("devices", {"user_id": user_id, "device_status": {"$ne": REVOKED}}, limit=500)
-    now = utcnow()
-    user = store.find_one("users", {"_id": user_id}) or {}
-    for row in rows:
-        changes = {"device_status": REVOKED, "revoked_at": now, "revoked_by": actor.get("_id"), "revoked_by_name": actor.get("name") or actor.get("username"), "device_history": _append_history(row, _history_entry("DEVICE_REVOKED", row, previous_status=str(row.get("device_status") or ""), new_status=REVOKED, actor_user_id=str(actor.get("_id") or ""), timestamp=now))}
-        updated = store.update_one("devices", {"_id": row["_id"], "user_id": user_id, "device_status": row.get("device_status")}, changes)
-        if updated:
-            audit("DEVICE_REVOKED", "device", str(row["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "bulk": True, "previous_status": row.get("device_status"), "new_status": REVOKED})
-            audit("DEVICE_SESSION_TERMINATED", "device", str(row["_id"]), {"user_id": user_id, "actor_user_id": actor.get("_id"), "bulk": True})
-            notify_device_revocation(user, updated)
-    return success({"revoked": len(rows)}, "Devices revoked")
-
+    if actor.get("role_id") != "superadmin":
+        raise LifecycleError("Only Superadmins can revoke all devices", 403)
+    if (request.get_json(silent=True) or {}).get("confirmed") is not True:
+        raise LifecycleError("Confirm revoking all devices", 422)
+    def execute(tx):
+        fresh_actor = lock_user(tx, actor["_id"])
+        if fresh_actor.get("role_id") != "superadmin":
+            raise LifecycleError("Superadmin authorization changed", 403)
+        lock_user(tx, user_id)
+        for row in tx.rows("auth_sessions", {"user_id": user_id}):
+            end_session(tx, row, "administrator_revoked", actor["_id"])
+        rows = tx.rows("devices", {"user_id": user_id})
+        changed = 0
+        for device in rows:
+            if device.get("device_status") in {"approved", "pending"}:
+                now = utcnow()
+                tx.update("devices", {"_id": device["_id"]}, {"device_status": "revoked", "revoked_at": utcnow(),
+                    "revoked_by": actor["_id"], "revoke_reason": "All devices revoked by Superadmin",
+                    "device_history": [*(tx.find("devices", {"_id": device["_id"]}).get("device_history") or []),
+                        {"action": "DEVICE_REVOKED", "timestamp": now, "actor_user_id": actor["_id"],
+                         "previous_status": device.get("device_status"), "new_status": "revoked", "reason": "All devices revoked by Superadmin"}]})
+                audit_event(tx, "DEVICE_REVOKED", user_id, actor["_id"], device_id=device["_id"], bulk=True)
+                notice(tx, user_id, f"bulk-revoke:{device['_id']}:{now.isoformat()}", "Moneda device revoked", device=device,
+                    message="All devices revoked by Superadmin")
+                changed += 1
+        audit_event(tx, "ALL_DEVICE_SESSIONS_REVOKED", user_id, actor["_id"])
+        return changed
+    return success({"revoked": atomic(current_app.extensions["store"], execute)}, "Devices and sessions revoked")
 
 @bp.delete("/admin/users/<user_id>/devices/<device_id>")
 @permission_required("users.update")
 def delete_denied_device(user_id: str, device_id: str):
-    actor = current_user() or {}
-    if str(actor.get("role_id")) != "superadmin":
-        return failure("Only Superadmins can delete trusted devices", status=403)
-    store = current_app.extensions["store"]
-    user = store.find_one("users", {"_id": user_id})
-    if not user:
-        return failure("User not found", status=404)
-    device = store.find_one("devices", {"device_ref": device_id, "user_id": user_id}) or store.find_one("devices", {"_id": device_id, "user_id": user_id})
-    if not device:
-        return failure("Device not found", status=404)
-    if str(device.get("device_status") or "").lower() != REVOKED:
-        return failure("Only revoked devices can be deleted", status=409, error="invalid_device_state")
-    reason = str((request.get_json(silent=True) or {}).get("reason") or "").strip()
-    if not reason:
-        return failure("A reason is required", status=422, error="decision_reason_required")
-    audit("DEVICE_DELETED", "device", str(device.get("_id")), {
-        "target_user_id": user_id, "device_id": device.get("device_ref") or device.get("_id"),
-        "browser": device.get("browser"), "operating_system": device.get("operating_system"),
-        "device_type": device.get("device_type"), "previous_status": REVOKED,
-        "actor_user_id": actor.get("_id"), "reason": reason,
-    })
-    if not store.delete_one("devices", {"_id": device.get("_id"), "user_id": user_id, "device_status": REVOKED}):
-        return failure("Device could not be deleted", status=409, error="device_delete_conflict")
-    return success({"deleted": True, "device_id": device.get("device_ref") or device.get("_id")}, "Revoked device deleted")
-
+    return failure("Device history is retained. Revoke sessions instead of deleting device records.", status=410, error="device_history_retained")
 
 @bp.post("/admin/users")
 @permission_required("users.create")
@@ -1269,6 +1212,7 @@ def create_user():
         "password_hash": generate_password_hash(password),
         "phone": "",
         "role_id": role_id,
+        "device_limit": 2 if role_id == "superadmin" else 1,
         "manager_id": manager_id,
         "customer_ids": customer_ids,
         "customer_company_ids": customer_ids,

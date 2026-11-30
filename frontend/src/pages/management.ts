@@ -1,5 +1,5 @@
 import { adminApi, authApi, companyApi, customerCompanyApi, financeApi, profileApi, rateApi } from "../api";
-import { ApiError, apiEndpoint } from "../api/client";
+import { ApiError, apiEndpoint, api, jsonBody } from "../api/client";
 import { logout } from "../auth/logout";
 import { refreshIcons } from "../components/icons";
 import { userAvatar } from "../components/user-avatar";
@@ -8,7 +8,6 @@ import { openModal } from "../components/modal";
 import { pageScaffold, statusBadge } from "../components/page";
 import { toast } from "../components/toast";
 import { appStore } from "../state/store";
-import { loginLocationMarkup } from "../utils/login-location-view";
 import { emptyState, escapeHtml, formatDate, skeleton } from "../utils/dom";
 import { pricingAdminPage } from "./pricing-management";
 
@@ -32,68 +31,8 @@ export async function usersPage(): Promise<HTMLElement> {
   // an actor who cannot call the protected update endpoint.
   const canManageCustomerAccess = appStore.can("users.update") && (appStore.can("customers.view_all") || actorRole === "admin" || actorRole === "superadmin");
   const openDevices = async (user: Record<string, unknown>) => {
-    const content = document.createElement("div");
-    content.innerHTML = '<div class="skeleton-stack"><div class="skeleton-line"></div><div class="skeleton-line"></div></div>';
-    const dialog = openModal(`${String(user.name ?? "User")} · Trusted devices`, content, "wide");
-    try {
-      const result = await adminApi.userDevices(String(user._id));
-      const historyText = (device: Record<string, unknown>) => {
-        const history = (device.history as Record<string, unknown>[] | undefined) ?? [];
-        const labels: Record<string, string> = { DEVICE_LOGIN_ATTEMPT: "Login attempt", DEVICE_APPROVAL_REQUESTED: "Approval requested", DEVICE_APPROVED: "Device approved", DEVICE_DENIED: "Device denied", DEVICE_REVOKED: "Device revoked", DEVICE_REINSTATED: "Device reinstated", DEVICE_DELETED: "Device deleted" };
-        const dateText = (value: unknown) => { const date = value ? new Date(String(value)) : null; return date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date) : String(value ?? ""); };
-        return [...history].reverse().map((entry) => `<div class="device-history-entry"><small>${escapeHtml(labels[String(entry.action ?? "")] || String(entry.action ?? "Event"))} · ${escapeHtml(dateText(entry.timestamp))} · Public IP: ${escapeHtml(String(entry.ip_address || "Unavailable"))}${entry.reason ? ` · ${escapeHtml(String(entry.reason))}` : ""}</small>${entry.action === "DEVICE_LOGIN_ATTEMPT" ? loginLocationMarkup(entry.location_report) : ""}</div>`).join("");
-      };
-      content.innerHTML = result.items.length ? `<div class="device-admin-list">${result.items.map((device) => { const status = String(device.device_status); const browser = String(device.browser || "Browser"); const operatingSystem = String(device.operating_system || "Unknown OS"); const deviceType = String(device.device_type || "Desktop"); const label = `${browser} · ${operatingSystem} · ${deviceType}`; const action = status === "pending" ? `<button class="button button-primary" data-device-action="approve">Approve</button><button class="button button-quiet" data-device-action="reject">Reject</button>` : status === "approved" ? `<button class="button button-quiet" data-device-action="revoke">Revoke</button>` : status === "denied" || status === "revoked" ? `<button class="button button-primary" data-device-action="reinstate">Reinstate</button>` : `<span class="muted">${escapeHtml(status)}</span>`; const statusLabel = status === "pending" && device.reinstated_at ? "Pending approval (reinstated)" : status; return `<article class="device-admin-row"><div class="device-admin-details"><strong>${escapeHtml(label)}</strong><small>Location: ${escapeHtml(String(device.location || "Unavailable"))}</small><small>Added: ${escapeHtml(String(device.registered_at ?? ""))}</small><small>Last activity: ${escapeHtml(String(device.last_seen_at ?? ""))}</small><span class="device-admin-status device-status-${escapeHtml(status)}">Status: ${escapeHtml(statusLabel)}</span>${status === "revoked" ? `<small>Revoked: ${escapeHtml(String(device.revoked_at ?? ""))}${device.revoked_by_name ? ` by ${escapeHtml(String(device.revoked_by_name))}` : ""}</small>${device.revoke_reason ? `<small>Reason: ${escapeHtml(String(device.revoke_reason))}</small>` : ""}` : ""}${status === "denied" ? `${device.denied_by_name ? `<small>Denied by: ${escapeHtml(String(device.denied_by_name))}</small>` : ""}${device.denial_reason ? `<small>Reason: ${escapeHtml(String(device.denial_reason))}</small>` : ""}` : ""}${device.reinstatement_reason ? `<small>Reinstated: ${escapeHtml(String(device.reinstated_at ?? ""))}${device.reinstated_by_name ? ` by ${escapeHtml(String(device.reinstated_by_name))}` : ""} · Reason: ${escapeHtml(String(device.reinstatement_reason))}</small>` : ""}${historyText(device)}</div><div>${action}</div><span hidden data-device-id="${escapeHtml(String(device.device_id ?? ""))}"></span></article>`; }).join("")}</div>` : '<p class="form-hint">No device requests for this user.</p>';
-       const counts = result.items.reduce<{ total: number; approved: number; pending: number; denied: number; revoked: number }>((summary, device) => { const status = String(device.device_status ?? "").toLowerCase(); if (["approved", "pending", "denied", "revoked"].includes(status)) summary[status as "approved" | "pending" | "denied" | "revoked"] += 1; summary.total += 1; return summary; }, { total: 0, approved: 0, pending: 0, denied: 0, revoked: 0 });
-       content.insertAdjacentHTML("afterbegin", `<div class="device-admin-summary"><strong>${counts.total} trusted device${counts.total === 1 ? "" : "s"}</strong><span>${counts.approved} approved · ${counts.pending} pending · ${counts.denied} denied · ${counts.revoked} revoked</span></div><div class="device-admin-filters"><input type="search" data-device-search placeholder="Search browser, OS or location" aria-label="Search trusted devices"><select data-device-status><option value="all">All statuses</option><option value="approved">Approved</option><option value="pending">Pending</option><option value="denied">Denied</option><option value="revoked">Revoked</option></select><select data-device-type><option value="all">All device types</option><option value="Desktop">Desktop</option><option value="Tablet">Tablet</option><option value="Mobile">Mobile</option></select></div>`);
-       const renderedRows = [...content.querySelectorAll<HTMLElement>(".device-admin-row")];
-       result.items.forEach((device, index) => {
-         const row = renderedRows[index];
-         const details = row?.querySelector<HTMLElement>(".device-admin-details");
-         if (!row || !details) return;
-         const location = device.location as Record<string, unknown> | undefined;
-         details.insertAdjacentHTML("beforeend", `<small>Employee: ${escapeHtml(String(user.name || "User"))} · ${escapeHtml(String(user.email || ""))}</small><small>Browser fingerprint (not a hardware ID): ${escapeHtml(String(device.fingerprint || "Unavailable"))}</small>${loginLocationMarkup(device.location_report)}`);
-         const locationLabel = String(location?.label || [location?.city, location?.state, location?.country].filter(Boolean).join(", ") || "Approx. location unavailable");
-         details.querySelectorAll("small").forEach((node) => { if (node.textContent?.startsWith("Location:")) node.remove(); });
-         const ipAddress = "ip_address" in device ? device.ip_address : device.public_ip;
-         details.insertAdjacentHTML("afterbegin", `<small>Browser: ${escapeHtml(String(device.browser_name || device.browser || "Unknown"))}${device.browser_version ? ` ${escapeHtml(String(device.browser_version))}` : ""}</small><small>OS: ${escapeHtml(String(device.os_name || device.operating_system || "Unknown"))}${device.os_version ? ` ${escapeHtml(String(device.os_version))}` : ""}</small><small>Type: ${escapeHtml(String(device.device_type || "Desktop"))} · Location: ${escapeHtml(locationLabel)} (Approx.)</small><small>Public IP: ${escapeHtml(String(ipAddress || "Unavailable"))}</small>${device.current_session ? '<span class="device-current-session">Current session</span>' : ""}${device.last_login_at ? `<small>Last login: ${escapeHtml(String(device.last_login_at))}${device.last_login_result ? ` · ${escapeHtml(String(device.last_login_result))}` : ""}</small>` : ""}`);
-         row.dataset.deviceSearch = `${device.browser_name || device.browser || ""} ${device.os_name || device.operating_system || ""} ${device.device_type || ""} ${locationLabel}`.toLowerCase();
-         row.dataset.deviceStatus = String(device.device_status || "").toLowerCase(); row.dataset.deviceType = String(device.device_type || "Desktop");
-       });
-       const applyDeviceFilters = () => { const term = (content.querySelector<HTMLInputElement>("[data-device-search]")?.value || "").toLowerCase().trim(); const status = content.querySelector<HTMLSelectElement>("[data-device-status]")?.value || "all"; const type = content.querySelector<HTMLSelectElement>("[data-device-type]")?.value || "all"; renderedRows.forEach((row) => { row.hidden = Boolean((term && !String(row.dataset.deviceSearch).includes(term)) || (status !== "all" && row.dataset.deviceStatus !== status) || (type !== "all" && row.dataset.deviceType !== type)); }); };
-       content.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-device-search], [data-device-status], [data-device-type]").forEach((control) => control.addEventListener("input", applyDeviceFilters));
-       content.querySelectorAll<HTMLSelectElement>("[data-device-status], [data-device-type]").forEach((control) => control.addEventListener("change", applyDeviceFilters));
-      if (!result.items.length) content.innerHTML = '<section class="device-empty-state"><strong>No trusted devices</strong><span>No approved, pending, denied, or revoked devices are currently associated with this account.</span></section>';
-      content.querySelectorAll<HTMLElement>(".device-admin-details").forEach((details) => {
-        const history = [...details.querySelectorAll<HTMLElement>(".device-history-entry")];
-        if (!history.length) return;
-        const toggle = document.createElement("button"); toggle.type = "button"; toggle.className = "button button-quiet device-history-toggle"; toggle.textContent = "View history";
-        toggle.addEventListener("click", () => { const show = history[0].style.display !== "block"; history.forEach((entry) => { entry.style.display = show ? "block" : "none"; }); toggle.textContent = show ? "Hide history" : "View history"; });
-        details.append(toggle);
-      });
-      result.items.forEach((device, index) => {
-        if (String(device.device_status) !== "denied") return;
-        const actions = renderedRows[index]?.querySelector<HTMLElement>(":scope > div:nth-of-type(2)");
-        if (!actions) return;
-        const deleteButton = document.createElement("button"); deleteButton.className = "button button-danger"; deleteButton.type = "button"; deleteButton.dataset.deviceAction = "delete"; deleteButton.textContent = "Delete"; actions.append(deleteButton);
-      });
-      content.querySelectorAll<HTMLButtonElement>("[data-device-action]").forEach((button) => button.addEventListener("click", async () => {
-        button.disabled = true;
-        const row = button.closest<HTMLElement>(".device-admin-row");
-        const deviceId = row?.querySelector<HTMLElement>("[data-device-id]")?.dataset.deviceId;
-        if (!deviceId) return;
-        const action = String(button.dataset.deviceAction);
-        const deviceLabel = row?.querySelector("strong")?.textContent || "this device";
-        if (!window.confirm(action === "delete" ? `Delete trusted device?\n\nThis will permanently remove this rejected device from the user's trusted-device history.\n\nDevice: ${deviceLabel}` : action === "reinstate" ? "Reinstate this denied device?" : `${action[0].toUpperCase()}${action.slice(1)} this device?`)) { button.disabled = false; return; }
-        let reason = "";
-        if (action === "reject" || action === "reinstate" || action === "revoke" || action === "delete") {
-          reason = window.prompt(action === "reject" ? "Deny reason (required):" : action === "revoke" ? "Revocation reason (required):" : action === "delete" ? "Reason for deletion (required):" : "Reinstatement reason (required):", "")?.trim() ?? "";
-          if (!reason) { toast("A reason is required", "error"); button.disabled = false; return; }
-        }
-        try { if (action === "approve") await adminApi.approveDevice(String(user._id), deviceId); else if (action === "reject") await adminApi.rejectDevice(String(user._id), deviceId, reason); else if (action === "reinstate") await adminApi.reinstateDevice(String(user._id), deviceId, reason); else if (action === "delete") await adminApi.deleteDevice(String(user._id), deviceId, reason); else await adminApi.revokeDevice(String(user._id), deviceId, reason); toast(action === "reinstate" ? "Device reinstated; approval required" : action === "delete" ? "Denied device deleted" : "Device updated"); dialog.close(); await openDevices(user); } catch (error) { toast(error instanceof Error ? error.message : "Device could not be updated", "error"); button.disabled = false; }
-      }));
-    } catch (error) { content.innerHTML = `<div class="notice error">${escapeHtml(error instanceof Error ? error.message : "Devices unavailable")}</div>`; }
-    refreshIcons(content);
+    const workspace = appStore.state.user?.role_id === "superadmin" ? "/login-devices" : "/my-devices";
+    window.dispatchEvent(new CustomEvent("moneda:navigate", { detail: `${workspace}?user_id=${encodeURIComponent(String(user._id))}` }));
   };
   const openCustomerAccess = (user: Record<string, unknown>, customers: Record<string, unknown>[], reload: () => Promise<void>) => {
     const name = String(user.name ?? "User");
@@ -180,21 +119,12 @@ export async function usersPage(): Promise<HTMLElement> {
      const incentiveHint = content.querySelector<HTMLElement>("[data-incentive-field] .form-hint");
      if (incentiveHint) incentiveHint.textContent = "Set the incentive percentage for each category. These rates are snapshotted when an Order Confirmation is created.";
      dialog.addEventListener("close", () => selectorCleanup?.(), { once: true });
-     void adminApi.userDevices(String(user._id)).then((result) => {
-       const target = content.querySelector<HTMLElement>("[data-device-security]");
-       if (!target) return;
-       const items = result.items;
-       const counts = items.reduce<{ approved: number; pending: number; denied: number; revoked: number }>((summary, device) => { const status = String(device.device_status || device.status || "").toLowerCase(); if (status in summary) summary[status as keyof typeof summary] += 1; return summary; }, { approved: 0, pending: 0, denied: 0, revoked: 0 });
-       if (!items.length) { target.querySelector<HTMLElement>(".device-security-summary")!.innerHTML = '<strong>NO TRUSTED DEVICES</strong><span>This user has not registered a device yet.</span>'; return; }
-       const current = items.find((device) => device.current_session === true);
-       const recent = current || items[0];
-       const location = recent.location as Record<string, unknown> | undefined;
-       const locationLabel = String(location?.label || [location?.city, location?.state, location?.country].filter(Boolean).join(", ") || "Location unavailable");
-       const status = String(recent.device_status || recent.status || "unknown").toLowerCase();
-       const client = `${recent.browser_name || recent.browser || "Unknown browser"}${recent.browser_version ? ` ${recent.browser_version}` : ""} · ${recent.os_name || recent.operating_system || "Unknown OS"}${recent.os_version ? ` ${recent.os_version}` : ""} · ${recent.device_type || "Unknown device"}`;
-       target.querySelector<HTMLElement>(".device-security-summary")!.innerHTML = `<strong>${items.length} trusted device${items.length === 1 ? "" : "s"}</strong><span>${counts.approved} approved · ${counts.pending} pending · ${counts.denied} denied · ${counts.revoked} revoked</span><article class="device-security-card"><b>${current ? "CURRENT DEVICE" : "RECENT DEVICE"}</b><strong>${escapeHtml(client)}</strong><span>${escapeHtml(locationLabel)}</span><small>Approximate network location</small>${recent.last_activity_at || recent.last_seen_at ? `<small>Last activity: ${escapeHtml(String(recent.last_activity_at || recent.last_seen_at))}</small>` : ""}<span class="device-security-status device-status-${escapeHtml(status)}">STATUS: ${escapeHtml(status.toUpperCase())}</span></article><button class="button button-quiet" type="button" data-view-user-devices>View trusted devices</button>`;
-       target.querySelector<HTMLButtonElement>("[data-view-user-devices]")?.addEventListener("click", () => void openDevices(user));
-     }).catch(() => { const target = content.querySelector<HTMLElement>("[data-device-security] .device-security-summary"); if (target) target.innerHTML = '<span class="form-hint">Device information unavailable.</span>'; });
+     const deviceSummary = user.device_counts as { active?: number; limit?: number } | undefined;
+     const securitySummary = content.querySelector<HTMLElement>("[data-device-security] .device-security-summary");
+     if (securitySummary) {
+       securitySummary.innerHTML = `<strong>${Number(deviceSummary?.active ?? 0)} / ${Number(deviceSummary?.limit ?? 1)} active devices</strong><p>Pending requests and historical devices are available in the device workspace.</p><button class="button button-secondary" type="button" data-view-user-devices>Open devices and history</button>`;
+       securitySummary.querySelector("[data-view-user-devices]")?.addEventListener("click", () => { dialog.close(); void openDevices(user); });
+     }
       const renderAssignments = () => {
        const selected = content.querySelector<HTMLElement>("[data-selected-customers]");
        const options = content.querySelector<HTMLElement>("[data-customer-options]");
@@ -331,7 +261,7 @@ export async function usersPage(): Promise<HTMLElement> {
     availableRoles = roles.items;
     availableManagers = (users.manager_options ?? users.items.filter((user) => ["manager", "manager_sales_admin"].includes(String(user.role_id))));
     const customers = customerResult.items as unknown as Record<string, unknown>[];
-     body.innerHTML = `<div class="access-summary panel"><div><span class="eyebrow">Access model</span><h2>${users.total} users across ${roles.total} roles</h2><p>Server-side permissions remain authoritative for every customer-scoped action.</p></div><div class="role-pills">${roles.items.map((role) => `<span>${escapeHtml(String(role.display_name))}<b>${(role.permissions as unknown[])?.length ?? 0}</b></span>`).join("")}</div></div><div class="data-table panel"><table><thead><tr><th>User</th><th>Role</th><th>Manager</th><th>Customers</th><th>Devices</th><th>Status</th><th></th></tr></thead><tbody>${users.items.map((user) => { const global = user.customer_access_global === true; const count = Number(user.customer_access_count ?? ((user.assigned_customer_ids as unknown[]) ?? []).length); const devices = (user.device_counts as { total?: number; approved?: number; pending?: number; denied?: number; revoked?: number } | undefined) ?? {}; const total = Number(devices.total ?? 0); const deviceLabel = `${total} device${total === 1 ? "" : "s"} · ${Number(devices.approved ?? 0)} approved${Number(devices.pending ?? 0) ? ` · ${Number(devices.pending)} pending` : ""}${Number(devices.revoked ?? 0) ? ` · ${Number(devices.revoked)} revoked` : ""}${Number(devices.denied ?? 0) ? ` · ${Number(devices.denied)} denied` : ""}`; return `<tr><td><div class="table-identity"><span>${escapeHtml(String(user.name ?? "User").replace(/\s+/g, "").slice(0, 2).toUpperCase())}</span><p><strong>${escapeHtml(String(user.name ?? "User"))}</strong><small>${escapeHtml(String(user.email ?? ""))}</small></p></div></td><td>${escapeHtml(String(user.role_id ?? "user"))}</td><td>${escapeHtml(String((user.manager as Record<string, unknown> | null)?.name ?? "Unassigned"))}</td><td><button class="text-button customer-count-button" data-id="${escapeHtml(String(user._id))}">${global ? "All customers" : `${count} assigned`}</button></td><td><button class="text-button device-count-button" data-id="${escapeHtml(String(user._id))}">${deviceLabel}</button></td><td>${statusBadge(user.active === false ? "Inactive" : "Active")}</td><td><button class="icon-button edit-user" data-id="${escapeHtml(String(user._id))}" aria-label="Edit user" title="Edit user"><i data-lucide="pencil"></i></button></td></tr>`; }).join("")}</tbody></table></div>`;
+     body.innerHTML = `<div class="access-summary panel"><div><span class="eyebrow">Access model</span><h2>${users.total} users across ${roles.total} roles</h2><p>Server-side permissions remain authoritative for every customer-scoped action.</p></div><div class="role-pills">${roles.items.map((role) => `<span>${escapeHtml(String(role.display_name))}<b>${(role.permissions as unknown[])?.length ?? 0}</b></span>`).join("")}</div></div><div class="data-table panel"><table><thead><tr><th>User</th><th>Role</th><th>Manager</th><th>Customers</th><th>Active devices</th><th>Device limit</th><th>Status</th><th></th></tr></thead><tbody>${users.items.map((user) => { const global = user.customer_access_global === true; const count = Number(user.customer_access_count ?? ((user.assigned_customer_ids as unknown[]) ?? []).length); const devices = (user.device_counts as { total?: number; active?: number; limit?: number; approved?: number; pending?: number; denied?: number; revoked?: number } | undefined) ?? {}; const deviceLabel = `${Number(devices.active ?? 0)} / ${Number(devices.limit ?? 1)} active devices`; return `<tr><td><div class="table-identity"><span>${escapeHtml(String(user.name ?? "User").replace(/\s+/g, "").slice(0, 2).toUpperCase())}</span><p><strong>${escapeHtml(String(user.name ?? "User"))}</strong><small>${escapeHtml(String(user.email ?? ""))}</small></p></div></td><td>${escapeHtml(String(user.role_id ?? "user"))}</td><td>${escapeHtml(String((user.manager as Record<string, unknown> | null)?.name ?? "Unassigned"))}</td><td><button class="text-button customer-count-button" data-id="${escapeHtml(String(user._id))}">${global ? "All customers" : `${count} assigned`}</button></td><td><button class="text-button device-count-button" data-id="${escapeHtml(String(user._id))}">${deviceLabel}</button></td><td><select data-user-device-limit="${escapeHtml(String(user._id))}" aria-label="Device limit for ${escapeHtml(String(user.name ?? user.email))}" ${actorRole !== "superadmin" || String(user._id) === appStore.state.user?._id ? 'disabled title="Only another authorized Superadmin can change this limit"' : ""}>${[1, 2, 3, 4, 5].map(limit => `<option value="${limit}" ${Number(user.device_limit) === limit ? "selected" : ""}>${limit}</option>`).join("")}</select></td><td>${statusBadge(user.active === false ? "Inactive" : "Active")}</td><td><button class="icon-button edit-user" data-id="${escapeHtml(String(user._id))}" aria-label="Edit user" title="Edit user"><i data-lucide="pencil"></i></button></td></tr>`; }).join("")}</tbody></table></div>`;
     body.querySelectorAll<HTMLElement>(".table-identity").forEach((cell, index) => { const user = users.items[index]; if (!user) return; cell.replaceChildren(); cell.append(Object.assign(document.createElement("span"), { innerHTML: userAvatar(user, "small") })); const text = document.createElement("p"); text.innerHTML = `<strong>${escapeHtml(String(user.name ?? "User"))}</strong><small>${escapeHtml(String(user.email ?? ""))}</small>`; cell.append(text); });
     const accessSummary = body.querySelector<HTMLElement>(".access-summary");
     if (accessSummary) accessSummary.innerHTML = `<div><span class="eyebrow">User accounts</span><h2>${users.total} active and inactive users</h2><p>Create users here. Role policy, customer scope, activity and trusted devices each have their own workspace.</p></div>`;
@@ -347,12 +277,31 @@ export async function usersPage(): Promise<HTMLElement> {
     body.querySelectorAll<HTMLButtonElement>(".device-count-button").forEach((button) => {
       const link = document.createElement("a");
       link.className = "text-button";
-      link.href = `/login-devices?user=${encodeURIComponent(String(button.dataset.id ?? ""))}`;
-      link.dataset.link = "true";
+      link.href = `/login-devices?user_id=${encodeURIComponent(String(button.dataset.id ?? ""))}`;
+      link.dataset.route = link.href;
       link.textContent = button.textContent;
       link.setAttribute("aria-label", "Open login devices");
       button.replaceWith(link);
     });
+    body.querySelectorAll<HTMLSelectElement>("[data-user-device-limit]").forEach(select => select.addEventListener("change", async () => {
+      const user = users.items.find(item => String(item._id) === select.dataset.userDeviceLimit);
+      if (!user) return;
+      const previous = Number(user.device_limit);
+      const value = Number(select.value);
+      const active = Number((user.device_counts as { active?: number } | undefined)?.active ?? 0);
+      const needsConfirmation = active > value;
+      if (needsConfirmation && !window.confirm(`Change ${String(user.name ?? user.email)} from ${previous} to ${value} devices? ${active - value} older active session(s) will be signed out. Device history will be retained.`)) { select.value = String(previous); return; }
+      select.disabled = true;
+      try {
+        await api("/device-management/policy", jsonBody({ user_id: user._id, device_limit: value, confirmed: needsConfirmation }));
+        toast("Individual device limit updated");
+        await load();
+      } catch (error) {
+        select.value = String(previous); select.disabled = false;
+        toast(error instanceof Error ? error.message : "Device limit could not be updated", "error");
+        await load().catch(() => undefined);
+      }
+    }));
     body.querySelectorAll<HTMLButtonElement>(".edit-user").forEach((button) => {
       const user = users.items.find((item) => String(item._id) === button.dataset.id);
       if (!user) return;

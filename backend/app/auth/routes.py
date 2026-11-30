@@ -523,7 +523,7 @@ def signup_complete():
     document = {
         "email": pending["email"], "name": pending["name"], "username": pending["username"],
         "username_normalized": pending["username_normalized"], "password_hash": generate_password_hash(payload.password),
-        "role_id": "user", "customer_ids": [], "customer_company_ids": [], "company_ids": [],
+        "role_id": "user", "device_limit": 1, "customer_ids": [], "customer_company_ids": [], "company_ids": [],
         "active": True, "email_verified": True, "device_access_mode": current_app.config.get("DEVICE_ACCESS_MODE", "approved_devices_only"),
     }
     try:
@@ -683,6 +683,8 @@ def demo_login():
 @login_required
 def logout():
     user = current_user()
+    from app.devices.lifecycle import revoke_session
+    revoke_session(str(user["_id"]), session.get("auth_session_id"), str(user["_id"]), "logout")
     audit("auth.logout", "user", str(user["_id"]) if user else None)
     session.clear()
     current_app.logger.info("session_revoked user_id=%s reason=explicit_logout", user.get("_id") if user else "unknown")

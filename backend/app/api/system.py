@@ -77,7 +77,7 @@ def me():
     if not device_status.get("application_access"):
         # Bootstrap is intentionally the only authenticated response exposed
         # to a pending device; never include customers or cached app data.
-        return success({"user": {"_id": user_record.get("_id"), "name": user_record.get("name"), "role_id": user_record.get("role_id")}, "customers": [], "companies": [], "customer_companies": [], "device_access": device_status, "application_access": False})
+        return success({"user": {"_id": user_record.get("_id"), "name": user_record.get("name"), "role_id": user_record.get("role_id")}, "customers": [], "companies": [], "customer_companies": [], "device_access": device_status, "application_access": False, "csrf_token": session.get("csrf_token")})
     user = {**user_record}
     if user_record.get("photo_path"):
         user["profile_photo_url"] = f"/profile/photo/file?v={str(user_record.get('photo_updated_at') or 'current')}"
@@ -114,6 +114,7 @@ def me():
         (active or {}).get("preferred_currency") or (active or {}).get("default_currency", "unknown"),
     )
     return success({
+        "csrf_token": session.get("csrf_token"),
         "user": user,
         "customers": customers,
         "companies": customers,

@@ -60,7 +60,7 @@ export interface LoginLocationReport {
   accuracy_meters: number;
   location_timestamp: string;
   fingerprint: string;
-  device_info: { user_agent: string };
+  device_info: { user_agent: string; declared_device_type?: string; device_display_name?: string };
 }
 
 export function locationConsentSection(): HTMLElement {
@@ -68,6 +68,10 @@ export function locationConsentSection(): HTMLElement {
   section.className = "login-location-consent";
   section.innerHTML = `<label><input type="checkbox" data-location-consent required><span>I consent to sharing my device's current GPS location with Moneda Technologies during login for employee access security and login auditing.</span></label><p>A fresh location reading is required each time you sign in. Authorized administrators can view your reported coordinates, accuracy and login history, and receive a security email with a map link. Collection happens only during login. Browser-reported location and fingerprint are not proof of physical presence or hardware identity. Login location reports have limited retention under the company access policy.</p><small role="status" aria-live="polite" data-location-status></small><p data-location-help hidden>${CHROME_HELP}</p><small data-location-diagnostic hidden></small><button type="button" class="button button-secondary" data-location-retry hidden>Retry Location</button>`;
   void observeLocationPermission(section);
+  const deviceFields = document.createElement("div");
+  deviceFields.className = "device-registration-fields";
+  deviceFields.innerHTML = `<p>Device description (used if this browser is new; this does not verify hardware identity).</p><label>Device type<select data-declared-device-type><option>Laptop</option><option>Desktop PC</option><option>Mobile phone</option><option>Tablet</option><option>Other</option><option>Custom label</option></select></label><label>Device name (optional)<input data-device-display-name maxlength="80" placeholder="Office Laptop"></label>`;
+  section.append(deviceFields);
   section.querySelector<HTMLButtonElement>("[data-location-retry]")!.addEventListener("click", () => {
     // This is a separate, explicit location retry, never an authentication
     // request or a source of cached GPS for a later Sign in.
@@ -159,5 +163,7 @@ export async function collectLoginLocation(section: HTMLElement, identifyBrowser
   if (status) status.textContent = "Location verified. Continuing sign in...";
   return { location_consent: true, consent_timestamp: consentTime, consent_policy_version: POLICY_VERSION,
     latitude, longitude, accuracy_meters: accuracy, location_timestamp: new Date(position.timestamp).toISOString(),
-    fingerprint, device_info: { user_agent: navigator.userAgent.slice(0, 1000) } };
+    fingerprint, device_info: { user_agent: navigator.userAgent.slice(0, 1000),
+      declared_device_type: section.querySelector<HTMLSelectElement>("[data-declared-device-type]")?.value || "Other",
+      device_display_name: section.querySelector<HTMLInputElement>("[data-device-display-name]")?.value?.trim() || "" } };
 }

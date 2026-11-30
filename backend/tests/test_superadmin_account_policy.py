@@ -26,7 +26,9 @@ def accounts(app):
 
 
 def as_user(app, user_id, *, session_role=None):
+    from auth_helpers import seed_authenticated_session
     client = app.test_client()
+    seed_authenticated_session(app, client, user_id)
     with client.session_transaction() as session:
         session["user_id"] = user_id
         session["role_id"] = session_role or "user"

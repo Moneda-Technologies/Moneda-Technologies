@@ -1802,6 +1802,9 @@
 .users-access-page .role-pills b { font-size: .72rem; }
 .users-access-page .data-table tbody tr { min-height: 72px; }
 .users-access-page .data-table td { vertical-align: middle; }
+.users-access-page .data-table table { min-width: 1100px; table-layout: auto; }
+.users-access-page .data-table td:first-child { min-width: 220px; }
+.users-access-page [data-user-device-limit] { min-width: 80px; }
 .users-access-page .table-identity p { display: grid; gap: 3px; margin: 0; }
 .users-access-page .table-identity strong { font-size: .98rem; font-weight: 750; }
 .users-access-page .table-identity small { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
@@ -2341,3 +2344,27 @@
   .pricing-management-page .pricing-model-toolbar .pricing-result-count { align-self: center; }
   .pricing-management-page .mpack-matrix-table table { min-width: 1000px; }
 }
+/* Device trust and active sessions are separate states. */
+.device-overview { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 24px; }
+.device-overview h2 { font-size: 1.7rem; font-weight: 750; margin: 8px 0; }
+.device-overview > div { min-width: 0; }
+.device-overview label { min-width: 0; flex: 1 1 240px; }
+.device-overview select { min-width: 0; max-width: 100%; width: 100%; }
+.devices-workspace .page-body { grid-template-columns: minmax(0, 1fr); }
+.devices-workspace [data-workspace] { min-width: 0; }
+.device-overview > div:last-child { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.device-tabs { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.device-filters { display: grid; grid-template-columns: repeat(3, minmax(130px, 1fr)); gap: 16px; padding: 20px; margin-bottom: 18px; }
+.device-filters label, .device-filters input, .device-filters select { min-width: 0; width: 100%; }
+.devices-workspace .data-table { overflow-x: auto; }
+.devices-workspace .data-table table { min-width: 850px; }
+.devices-workspace td { vertical-align: top; }
+.devices-workspace td small, .device-detail small { display: block; color: var(--text-muted, #6c726f); margin-top: 5px; }
+.devices-workspace [data-policy], .devices-workspace [data-limit] { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; padding: 20px 0; }
+.device-detail dl { display: grid; grid-template-columns: 150px 1fr; gap: 12px 20px; }
+.device-detail dd { margin: 0; overflow-wrap: anywhere; }
+.device-detail details { margin-top: 20px; }
+.device-detail article { padding: 16px 0; border-bottom: 1px solid #ddd; }
+.device-empty { padding: 24px; }
+.device-registration-fields { display: grid; gap: 10px; margin-top: 16px; }
+@media (max-width: 700px) { .device-overview { display: block; } .device-filters { grid-template-columns: 1fr 1fr; } .device-detail dl { grid-template-columns: 1fr; gap: 6px; } .device-detail dd { margin-bottom: 10px; } }

@@ -7,7 +7,7 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from app.repositories.store import utcnow
-from auth_helpers import fresh_location_report
+from auth_helpers import fresh_location_report, seed_authenticated_session, security_headers
 
 
 @pytest.fixture()
@@ -51,33 +51,36 @@ def test_email_link_scanning_cannot_decide_access(device_case, path, method, act
     assert store._data == before
     assert len(app.extensions["email_provider"].messages) == message_count
     if method == "get":
-        assert b"method='post'" in response.data
-        assert b"No decision has been recorded" in response.data
+        assert b"Superadmin sign-in required" in response.data
+        assert b"records no decision" in response.data
 
 
 def test_production_sequence_decline_visit_then_accept_visit_can_still_be_confirmed(device_case):
     app, store, client = device_case
     login(client)
     url = f"/api/v1/device-approval/{approval_token(app)}"
-    reviewer = app.test_client()
+    reviewer = seed_authenticated_session(app, app.test_client(), "user-demo-admin")
     assert reviewer.get(url + "?action=deny").status_code == 200
     assert reviewer.get(url + "?action=approve").status_code == 200
     assert store.find_one("devices", {"user_id": "denial-user"})["device_status"] == "pending"
-    assert reviewer.post(url, data={"action": "approve"}).status_code == 200
+    assert reviewer.post(url, data={"action": "approve"}, headers=security_headers(reviewer)).status_code == 200
     assert client.get("/api/v1/me").json["data"]["application_access"] is True
-    assert reviewer.post(url, data={"action": "deny"}).status_code == 409
+    assert reviewer.post(url, data={"action": "deny"}, headers=security_headers(reviewer)).status_code == 409
 
 
 def test_explicit_post_decline_remains_effective_and_reports_reason(device_case):
     app, store, client = device_case
     login(client)
     url = f"/api/v1/device-approval/{approval_token(app)}"
-    assert app.test_client().post(url, data={"action": "deny", "reason": "Synthetic review rejection"}).status_code == 200
+    reviewer = seed_authenticated_session(app, app.test_client(), "user-demo-admin")
+    assert reviewer.post(url, data={"action": "deny", "reason": "Synthetic review rejection"}, headers=security_headers(reviewer)).status_code == 200
+    assert client.get("/api/v1/me/device-access").json["data"]["device_status"] == "denied"
+    assert login(client).status_code == 200
     status = client.get("/api/v1/me/device-access").json["data"]
     assert status["device_status"] == "denied" and status["application_access"] is False
     assert status["denial_reason"] == "Synthetic review rejection"
     assert client.get("/api/v1/customers").status_code == 403
-    assert app.test_client().post(url, data={"action": "approve"}).status_code == 409
+    assert reviewer.post(url, data={"action": "approve"}, headers=security_headers(reviewer)).status_code == 409
     assert store.count("audit_logs", {"action": "DEVICE_DENIED"}) == 1
 
 
@@ -88,9 +91,10 @@ def test_expired_request_does_not_become_rejected(device_case, method):
     token = approval_token(app)
     row = store.find_one("login_approvals", {"user_id": "denial-user"})
     store.update_one("login_approvals", {"_id": row["_id"]}, {"expires_at": utcnow() - timedelta(seconds=1)})
+    reviewer = seed_authenticated_session(app, app.test_client(), "user-demo-admin")
     before = copy.deepcopy(store._data)
     response = (app.test_client().get(f"/api/v1/device-approval/{token}?action=deny") if method == "get"
-                else app.test_client().post(f"/api/v1/device-approval/{token}", json={"action": "deny"}))
+                else reviewer.post(f"/api/v1/device-approval/{token}", json={"action": "deny"}, headers=security_headers(reviewer)))
     assert response.status_code == 410
     assert store._data == before
     assert client.get("/api/v1/me/device-access").json["data"]["device_status"] == "pending"
@@ -102,8 +106,9 @@ def test_approval_for_another_account_cannot_consume_or_modify_device(device_cas
     token = approval_token(app)
     row = store.find_one("login_approvals", {"user_id": "denial-user"})
     store.update_one("login_approvals", {"_id": row["_id"]}, {"user_id": "foreign-account"})
+    reviewer = seed_authenticated_session(app, app.test_client(), "user-demo-admin")
     before = copy.deepcopy(store._data)
-    assert app.test_client().post(f"/api/v1/device-approval/{token}", json={"action": "approve"}).status_code == 410
+    assert reviewer.post(f"/api/v1/device-approval/{token}", json={"action": "approve"}, headers=security_headers(reviewer)).status_code == 410
     assert store._data == before
 
 
@@ -203,9 +208,8 @@ def test_foreign_device_id_and_stale_approved_session_never_grant_access(device_
     with client.session_transaction() as state:
         state["device_id"] = foreign["_id"]
         state["device_status"] = "approved"
-    status = client.get("/api/v1/me/device-access").json["data"]
-    assert status["application_access"] is False and status["access_reason"] == "device_not_found"
-    assert client.get("/api/v1/customers").status_code == 403
+    assert client.get("/api/v1/me/device-access").status_code == 401
+    assert client.get("/api/v1/customers").status_code == 401
 
 
 @pytest.mark.parametrize("state", ["new", "approved", "denied", "revoked"])

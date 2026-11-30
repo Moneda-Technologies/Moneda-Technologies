@@ -1,22 +1,20 @@
 from __future__ import annotations
 
 import hashlib
+from functools import wraps
 from html import escape
 
 from flask import Blueprint, current_app, request
 
 from app.api.responses import failure, success
-from app.devices.service import (
-    APPROVAL_APPROVED, APPROVAL_DECLINED, APPROVAL_EXPIRED, APPROVAL_PENDING,
-    APPROVED, DENIED, PENDING, safe_device, _append_history, _history_entry,
-    notify_device_decision,
-)
+from app.devices.service import APPROVAL_EXPIRED, APPROVAL_PENDING, APPROVED, PENDING, safe_device
 from app.middleware.access import current_user
 from app.repositories.store import ensure_utc, utcnow
-from app.services.audit import audit
 
 
 bp = Blueprint("devices", __name__, url_prefix="/api")
+from app.devices.management import command_payload, csrf_required, register_routes
+register_routes(bp)
 
 
 def _hash(value: str) -> str:
@@ -57,81 +55,55 @@ def _html(title: str, body: str, status: int = 200):
     return markup, status, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 
+def csrf_required_for_post(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        if request.method == "POST":
+            if not current_user():
+                return failure("Sign in as a Superadmin to decide this request", status=401)
+            from app.devices.service import enforce_device_access
+            blocked = enforce_device_access(current_user())
+            if blocked is not None:
+                return blocked
+            return csrf_required(handler)(*args, **kwargs)
+        return handler(*args, **kwargs)
+    return wrapped
+
+
 def _decision(token: str, action: str, reason: str, actor: dict | None):
-    target = APPROVED if action == "approve" else DENIED if action in {"deny", "decline", "reject"} else None
-    if not target:
-        return failure("Choose accept or decline", status=422, error="invalid_decision")
+    from app.devices.lifecycle import decide_device, LifecycleError
+    if not actor:
+        return failure("Sign in as a Superadmin to decide this request", status=401)
+    if action not in {"approve", "deny", "decline", "reject"}:
+        return failure("Choose Approve or Deny for this pending request", status=422)
     resolved = _lookup(token)
     if not resolved:
-        return failure("This login approval link is invalid", status=410, error="approval_link_invalid")
-    approval = resolved.get("approval") or {}
-    device = resolved.get("device") or {}
+        return failure("This login approval link is invalid", status=410)
+    approval, device = resolved.get("approval") or {}, resolved["device"]
+    if not approval:
+        raise LifecycleError("Request a fresh approval from the login page", 410)
     if approval.get("status") == APPROVAL_EXPIRED:
-        return failure("This login approval link has expired", status=410, error="approval_expired")
-    if approval and approval.get("status") != APPROVAL_PENDING:
-        return failure("This login approval has already been processed", status=409, error="decision_already_completed")
-    if not approval and str(device.get("device_status") or "") != PENDING:
-        return failure("This login approval has already been processed", status=409, error="decision_already_completed")
-    if target == DENIED and not reason:
-        reason = "Declined from the Moneda approval link."
-    now = utcnow()
-    previous_status = str(device.get("device_status") or PENDING)
-    if approval:
-        approval_id = approval.get("_id")
-        decided = current_app.extensions["store"].update_one("login_approvals", {
-            "_id": approval_id, "status": APPROVAL_PENDING, "token_hash": _hash(token),
-        }, {"status": APPROVAL_APPROVED if target == APPROVED else APPROVAL_DECLINED,
-            "decided_at": now, "decided_by_user_id": (actor or {}).get("_id")})
-        if not decided:
-            return failure("This login approval has already been processed", status=409, error="decision_already_completed")
-    changes = {"device_status": target, "approval_state": APPROVAL_APPROVED if target == APPROVED else APPROVAL_DECLINED,
-               "device_history": _append_history(device, _history_entry(
-                   "DEVICE_APPROVED" if target == APPROVED else "DEVICE_DENIED", device,
-                   previous_status=previous_status, new_status=target,
-                   actor_user_id=str((actor or {}).get("_id") or "email_approval"), reason=reason or None,
-               ))}
-    if target == APPROVED:
-        changes.update({"approved_at": now, "approved_by": (actor or {}).get("_id"), "approved_by_user_id": (actor or {}).get("_id"),
-                        "approved_by_name": (actor or {}).get("name") or (actor or {}).get("username") or "Email approval",
-                        "previous_status": previous_status, "new_status": target})
-    else:
-        changes.update({"denied_at": now, "denied_by": (actor or {}).get("_id"), "denied_by_user_id": (actor or {}).get("_id"),
-                        "denied_by_name": (actor or {}).get("name") or (actor or {}).get("username") or "Email approval",
-                        "denial_reason": reason, "previous_status": previous_status, "new_status": target})
-    # The device credential is shared by concurrent sessions; the approval
-    # transaction above is what isolates this token. Once any valid pending
-    # transaction is accepted, that credential becomes trusted.
-    query = {"_id": device.get("_id"), "device_status": PENDING}
-    updated = current_app.extensions["store"].update_one("devices", query, changes) if device else None
-    if not updated and device and target == APPROVED and device.get("device_status") == APPROVED:
-        updated = device
-    if device and not updated:
-        return failure("Decision already completed by another administrator", status=409, error="decision_already_completed")
-    event_id = approval.get("login_event_id") or device.get("latest_login_event_id")
-    if event_id:
-        current_app.extensions["store"].update_one("login_events", {"_id": event_id, "user_id": device.get("user_id")},
-            {"approval_result": target, "approval_decided_at": now})
-    audit("DEVICE_APPROVED" if target == APPROVED else "DEVICE_DENIED", "device", str((device or {}).get("_id") or ""), {
-        "user_id": (device or {}).get("user_id"), "actor_user_id": (actor or {}).get("_id") or "email_approval",
-        "reason": reason or None, "previous_status": previous_status, "new_status": target,
-    })
-    user = current_app.extensions["store"].find_one("users", {"_id": (device or {}).get("user_id")}) or {}
-    notify_device_decision(user, updated or device, approved=target == APPROVED, reason=reason)
-    return updated or device, user, target
-
+        raise LifecycleError("This pending request has expired", 410)
+    if approval.get("status") != APPROVAL_PENDING or device.get("device_status") != PENDING:
+        raise LifecycleError("This approval has already been decided")
+    updated = decide_device(str(device["user_id"]), str(device["_id"]), str(actor["_id"]),
+                            "deny" if action in {"decline", "reject"} else action, reason, approval.get("_id"))
+    user = current_app.extensions["store"].find_one("users", {"_id": device["user_id"]}) or {}
+    return updated, user, updated["device_status"]
 
 @bp.route("/device-approval/<token>", methods=["GET", "POST"])
 @bp.route("/auth/login-approval/<token>", methods=["GET", "POST"])
+@csrf_required_for_post
 def device_approval(token: str):
     resolved = _lookup(token)
-    action = str(request.args.get("action") or "").lower() if request.method == "GET" else str((request.get_json(silent=True) or {}).get("action") or request.form.get("action") or "").lower()
-    # Email links are bearer capabilities: the high-entropy one-time token is
-    # the authorization. Existing authenticated Superadmin POSTs remain valid.
+    payload = command_payload() if request.method == "POST" and request.is_json else {}
+    action = str(request.args.get("action") or "").lower() if request.method == "GET" else str(payload.get("action") or request.form.get("action") or "").lower()
+    # A link identifies the request; authenticated Superadmin authority and
+    # a CSRF token are required independently before any decision.
     actor = current_user()
     if action and request.method == "POST":
         if actor and (str(actor.get("role_id")) != "superadmin" or not actor.get("active", False)):
             return failure("Only active Superadmins can decide login requests", status=403, error="superadmin_required")
-        payload = request.get_json(silent=True) or {}
         result = _decision(token, action, str(payload.get("reason") or request.form.get("reason") or "").strip(), actor)
         if not isinstance(result, tuple) or len(result) != 3 or isinstance(result[1], int):
             return result
@@ -152,5 +124,9 @@ def device_approval(token: str):
     chosen = "approve" if action == "approve" else "deny" if action in {"deny", "decline", "reject"} else None
     controls = (f"<input type='hidden' name='action' value='{chosen}'><button type='submit'>{'Confirm acceptance' if chosen == 'approve' else 'Confirm decline'}</button>"
                 if chosen else "<button name='action' value='approve'>Accept Login</button><button name='action' value='deny'>Decline Login</button>")
-    form = f"<h1>Review login access</h1>{detail}<p>No decision has been recorded. Confirm your decision below.</p><form method='post'><label>Reason (optional for decline)<br><textarea name='reason' rows='3' style='width:100%;margin:10px 0' placeholder='Explain this decision'></textarea></label><br>{controls}</form><p><small>These links are one-time and expire after 20 minutes. Opening an email link does not accept or decline access.</small></p>"
+    from flask import session
+    from app.devices.service import device_access_status
+    if not actor or actor.get("role_id") != "superadmin" or not device_access_status(actor).get("application_access"):
+        return _html("Review login access", "<h1>Superadmin sign-in required</h1><p>Sign in to Moneda, then reopen this link or open Pending Approvals. Opening this page records no decision.</p><a href='/login'>Open Moneda</a>")
+    form = f"<h1>Review login access</h1>{detail}<p>No decision has been recorded. Confirm your decision below.</p><form method='post'><input type='hidden' name='csrf_token' value='{escape(str(session.get('csrf_token') or ''))}'><label>Reason (optional)<br><textarea name='reason' rows='3' maxlength='500' style='width:100%;margin:10px 0'></textarea></label><br>{controls}</form><p><small>Opening an email link does not accept or decline access.</small></p>"
     return _html("Review login access", form)
