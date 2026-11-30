@@ -164,6 +164,9 @@ def test_login_approval_email_has_working_one_time_links_and_isolated_attempts(a
     assert store.count("login_approvals", {"user_id": "device-user", "status": "pending"}) == 2
     accepted = app.test_client().get(f"/api/v1/device-approval/{first_token}?action=approve")
     assert accepted.status_code == 200
+    assert store.count("login_approvals", {"user_id": "device-user", "status": "approved"}) == 0
+    accepted = app.test_client().post(f"/api/v1/device-approval/{first_token}", data={"action": "approve"})
+    assert accepted.status_code == 200
     assert store.count("login_approvals", {"user_id": "device-user", "status": "approved"}) == 1
     assert app.test_client().get(f"/api/v1/device-approval/{first_token}?action=deny").status_code == 409
 

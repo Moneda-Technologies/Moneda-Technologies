@@ -31,14 +31,19 @@ def _lookup(token: str) -> dict | None:
     approval = store.find_one("login_approvals", {"token_hash": _hash(token)})
     if approval:
         device = store.find_one("devices", {"_id": approval.get("device_id"), "user_id": approval.get("user_id")}) or {}
+        if not device:
+            return None
         expires = ensure_utc(approval.get("expires_at"))
-        if approval.get("status") == APPROVAL_PENDING and expires and expires <= utcnow():
-            approval = store.update_one("login_approvals", {"_id": approval["_id"], "status": APPROVAL_PENDING}, {"status": APPROVAL_EXPIRED, "expired_at": utcnow()}) or {**approval, "status": APPROVAL_EXPIRED}
-            if device and device.get("device_status") == PENDING and device.get("approval_attempt_id") == approval.get("_id"):
-                store.update_one("devices", {"_id": device["_id"], "device_status": PENDING}, {"device_status": DENIED, "approval_state": APPROVAL_EXPIRED})
-                device = store.find_one("devices", {"_id": device["_id"]}) or device
+        # Link visits (including mail scanners) are read-only. Expiration is
+        # not an administrative rejection and must never deny the device.
+        if not expires or expires <= utcnow():
+            approval = {**approval, "status": APPROVAL_EXPIRED}
         return {"approval": approval, "device": device}
     device = store.find_one("devices", {"approval_token_hash": _hash(token)})
+    if device:
+        expires = ensure_utc(device.get("approval_token_expires_at"))
+        if not expires or expires <= utcnow():
+            return None
     return {"approval": None, "device": device} if device else None
 
 
@@ -123,7 +128,7 @@ def device_approval(token: str):
     # Email links are bearer capabilities: the high-entropy one-time token is
     # the authorization. Existing authenticated Superadmin POSTs remain valid.
     actor = current_user()
-    if action and request.method in {"GET", "POST"}:
+    if action and request.method == "POST":
         if actor and (str(actor.get("role_id")) != "superadmin" or not actor.get("active", False)):
             return failure("Only active Superadmins can decide login requests", status=403, error="superadmin_required")
         payload = request.get_json(silent=True) or {}
@@ -140,7 +145,12 @@ def device_approval(token: str):
     approval, device = resolved.get("approval") or {}, resolved.get("device") or {}
     if approval.get("status") == APPROVAL_EXPIRED:
         return _html("Approval expired", "<h1>This login approval link has expired</h1><p>Ask the user to sign in again to create a new request.</p>", 410)
+    if (approval and approval.get("status") != APPROVAL_PENDING) or device.get("device_status") != PENDING:
+        return _html("Decision already completed", "<h1>This device request is no longer pending</h1><p>Review the current device status in Moneda. This link cannot change an existing decision.</p>", 409)
     user = current_app.extensions["store"].find_one("users", {"_id": device.get("user_id")}) or {}
     detail = f"<p><strong>User:</strong> {escape(str(user.get('name') or 'User'))}<br><strong>Email:</strong> {escape(str(user.get('email') or ''))}<br><strong>Device:</strong> {escape(str(device.get('device_name') or 'Trusted device'))}<br><strong>Status:</strong> Pending approval</p>"
-    form = f"<h1>Review login access</h1>{detail}<form method='post'><label>Reason (optional for decline)<br><textarea name='reason' rows='3' style='width:100%;margin:10px 0' placeholder='Explain this decision'></textarea></label><br><button name='action' value='approve'>Accept Login</button><button name='action' value='deny'>Decline Login</button></form><p><small>These links are one-time and expire after 20 minutes.</small></p>"
+    chosen = "approve" if action == "approve" else "deny" if action in {"deny", "decline", "reject"} else None
+    controls = (f"<input type='hidden' name='action' value='{chosen}'><button type='submit'>{'Confirm acceptance' if chosen == 'approve' else 'Confirm decline'}</button>"
+                if chosen else "<button name='action' value='approve'>Accept Login</button><button name='action' value='deny'>Decline Login</button>")
+    form = f"<h1>Review login access</h1>{detail}<p>No decision has been recorded. Confirm your decision below.</p><form method='post'><label>Reason (optional for decline)<br><textarea name='reason' rows='3' style='width:100%;margin:10px 0' placeholder='Explain this decision'></textarea></label><br>{controls}</form><p><small>These links are one-time and expire after 20 minutes. Opening an email link does not accept or decline access.</small></p>"
     return _html("Review login access", form)

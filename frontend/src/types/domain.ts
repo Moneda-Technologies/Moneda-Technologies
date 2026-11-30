@@ -71,7 +71,7 @@ export interface SessionPayload {
   selected_customer_id?: string | null;
   issuer?: Issuer;
   application_access?: boolean;
-  device_access?: { device_status: "pending" | "approved" | "denied" | "revoked"; application_access: boolean; device_id?: string; device_name?: string; registered_at?: string; reinstated_at?: string; reinstatement_reason?: string };
+  device_access?: { device_status: "pending" | "approved" | "denied" | "revoked"; application_access: boolean; device_id?: string; device_name?: string; registered_at?: string; reinstated_at?: string; reinstatement_reason?: string; denial_reason?: string | null; revoke_reason?: string | null; access_reason?: string | null };
   watermark_enabled?: boolean;
 }
 

@@ -25,7 +25,7 @@ from app.auth.diagnostics import auth_stage
 from app.communication.email import EmailDeliveryError, email_diagnostic_id
 from app.extensions import limiter
 from app.middleware.access import current_user, login_required
-from app.devices.service import establish_device_session, notify_login_attempt, _device_from_request
+from app.devices.service import DeviceCredentialConflict, establish_device_session, notify_login_attempt, _device_from_request
 from app.services.audit import audit
 from app.auth.login_location import LoginLocationError, validate_login_location, log_location_receipt
 from app.middleware.client_ip import get_client_ip
@@ -33,6 +33,11 @@ from app.repositories.store import ensure_utc, utcnow
 
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+
+@bp.errorhandler(DeviceCredentialConflict)
+def device_credential_conflict(exc):
+    return failure(str(exc), status=409, error="device_records_conflict")
 
 
 @bp.errorhandler(LoginLocationError)
@@ -70,7 +75,11 @@ def _establish_session(user: dict[str, object], *, method: str, event: str = "se
     """Create the one authoritative persistent Flask session for a user."""
     if not getattr(g, "login_location", None):
         validate_login_location(str(user["_id"]))
-    prior_device = _device_from_request(user)
+    try:
+        prior_device = _device_from_request(user)
+    except DeviceCredentialConflict:
+        session.clear()
+        raise
     prior_status = str((prior_device or {}).get("device_status") or "")
     session.clear()
     session["user_id"] = user["_id"]
@@ -93,8 +102,8 @@ def _establish_session(user: dict[str, object], *, method: str, event: str = "se
     auth_stage("session_creation", session_established=True, application_access=device.get("application_access") is True)
     current_app.logger.info("session_created method=%s lifetime_days=%s", method, current_app.config.get("AUTH_SESSION_LIFETIME_DAYS", 30))
     # This is called only after password/OTP authentication succeeds. The
-    # device status is captured before denied/revoked credentials are rotated,
-    # so Superadmins receive an accurate security event for that attempt. Pass
+    # device status is captured before registration so Superadmins receive an
+    # accurate security event for that attempt. Explicit decisions persist. Pass
     # the current device record so a pending approval can be recognized and
     # does not also receive the generic login email.
     notify_login_attempt(user, device, prior_status or str(device.get("device_status") or "pending"))
