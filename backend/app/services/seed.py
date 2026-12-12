@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from functools import wraps
+from uuid import uuid4
+from pymongo.errors import DuplicateKeyError
 from pathlib import Path
 from typing import Any
 
@@ -471,6 +474,41 @@ def _catalog_seed(data_directory: Path) -> dict[str, Any]:
     }
 
 
+_STARTUP_GUARD = "startup-schema-catalog-guard-v1"
+
+
+def _insert_default(store, collection, document):
+    """Insert missing defaults atomically, preserving existing documents."""
+    return store.upsert_one(collection, {"_id": document["_id"]}, document)
+
+
+def _serialized_initializer(function):
+    @wraps(function)
+    def initialize(store, *args, **kwargs):
+        from app.finance.publication import atomic, TransactionStore
+
+        if isinstance(store, TransactionStore):
+            return function(store, *args, **kwargs)
+        try:
+            _insert_default(store, "system_migrations", {"_id": _STARTUP_GUARD})
+        except DuplicateKeyError as exc:
+            details = exc.details or {}
+            if (details.get("keyPattern") != {"_id": 1}
+                    or details.get("keyValue") != {"_id": _STARTUP_GUARD}
+                    or not store.find_one("system_migrations", {"_id": _STARTUP_GUARD})):
+                raise
+
+        def apply(tx):
+            # Every initializer writes the same existing row first. MongoDB
+            # retries competing snapshots before their migration reads/writes.
+            tx.update_one("system_migrations", {"_id": _STARTUP_GUARD}, {"revision": str(uuid4())})
+            return function(tx, *args, **kwargs)
+
+        return atomic(store, apply)
+    return initialize
+
+
+@_serialized_initializer
 def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str, int]:
     """Apply the non-destructive hierarchy/client-type policy on every boot.
 
@@ -512,11 +550,11 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
         }
         for permission in PERMISSIONS:
             if not store.find_one("permissions", {"_id": permission}):
-                store.insert_one("permissions", {"_id": permission, "name": permission})
+                _insert_default(store, "permissions", {"_id": permission, "name": permission})
         for role_id, canonical_permissions in ROLE_PERMISSIONS.items():
             role = store.find_one("roles", {"_id": role_id})
             if not role:
-                store.insert_one("roles", {
+                _insert_default(store, "roles", {
                     "_id": role_id, "name": role_id, "display_name": display_names[role_id],
                     "permissions": list(canonical_permissions), "system": True,
                 })
@@ -524,7 +562,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
             merged = sorted(set(role.get("permissions") or []).union(canonical_permissions))
             if merged != sorted(role.get("permissions") or []):
                 store.update_one("roles", {"_id": role_id}, {"permissions": merged})
-        store.insert_one("system_migrations", {"_id": role_policy_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": role_policy_migration, "applied_at": utcnow()})
 
     # Keep quotation lifecycle permissions synchronized even when production
     # starts with AUTO_SEED disabled. Active quotations are archivable by all
@@ -542,7 +580,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
             else:
                 permissions.discard("quotations.delete")
             store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": quotation_lifecycle_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": quotation_lifecycle_migration, "applied_at": utcnow()})
 
     # Production startup intentionally does not run the full ``seed`` routine
     # unless AUTO_SEED is enabled.  Keep this security-critical repair in the
@@ -556,7 +594,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
             if role and "orders.delete" not in set(role.get("permissions") or []):
                 permissions = sorted(set(role.get("permissions") or []).union({"orders.delete"}))
                 store.update_one("roles", {"_id": role_id}, {"permissions": permissions})
-        store.insert_one("system_migrations", {"_id": order_delete_schema_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": order_delete_schema_migration, "applied_at": utcnow()})
 
     # ``business-logic-role-policy-v1`` predates the address, price-list and
     # final-currency workflow permissions. Existing production databases have
@@ -576,7 +614,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
         }
         for permission in workflow_permissions:
             if not store.find_one("permissions", {"_id": permission}):
-                store.insert_one("permissions", {"_id": permission, "name": permission})
+                _insert_default(store, "permissions", {"_id": permission, "name": permission})
         for role_id, canonical_permissions in ROLE_PERMISSIONS.items():
             role = store.find_one("roles", {"_id": role_id}) or {}
             if not role:
@@ -584,7 +622,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
             allowed = workflow_permissions.intersection(canonical_permissions)
             permissions = sorted(set(role.get("permissions") or []).union(allowed))
             store.update_one("roles", {"_id": role_id}, {"permissions": permissions})
-        store.insert_one("system_migrations", {"_id": workflow_permission_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": workflow_permission_migration, "applied_at": utcnow()})
 
     incentive_defaults_migration = "retire-automatic-incentive-defaults-v1"
     if not store.find_one("system_migrations", {"_id": incentive_defaults_migration}):
@@ -616,7 +654,7 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
                 "retired_reason": "automatic_maximum_removed",
             })
             retired += 1
-        store.insert_one("system_migrations", {
+        _insert_default(store, "system_migrations", {
             "_id": incentive_defaults_migration, "applied_at": utcnow(), "retired": retired,
         })
 
@@ -635,16 +673,17 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
         if existing:
             store.update_one("pricing_configurations", {"_id": "client-pricing"}, configuration)
         else:
-            store.insert_one("pricing_configurations", configuration)
+            _insert_default(store, "pricing_configurations", configuration)
             pricing_added = 1
     return {"users": changed_users, "customers": changed_customers, "rules_added": rules_added, "pricing_added": pricing_added}
 
 
+@_serialized_initializer
 def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
     store.unset_many("users", {"currency_preference": {"$exists": True}}, ["currency_preference"])
     for permission in PERMISSIONS:
         if not store.find_one("permissions", {"_id": permission}):
-            store.insert_one("permissions", {"_id": permission, "name": permission})
+            _insert_default(store, "permissions", {"_id": permission, "name": permission})
 
     display_names = {
         "superadmin": "Superadmin",
@@ -654,7 +693,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
     }
     for role_id, permissions in ROLE_PERMISSIONS.items():
         if not store.find_one("roles", {"_id": role_id}):
-            store.insert_one("roles", {
+            _insert_default(store, "roles", {
                 "_id": role_id, "name": role_id, "display_name": display_names[role_id],
                 "permissions": permissions, "system": True,
             })
@@ -674,7 +713,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions.discard("pricing.update")
             if role:
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": permission_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": permission_migration, "applied_at": utcnow()})
 
     quotation_send_migration = "quotation-send-user-v1"
     if not store.find_one("system_migrations", {"_id": quotation_send_migration}):
@@ -683,7 +722,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             permissions = set(role.get("permissions", []))
             permissions.add("quotations.send")
             store.update_one("roles", {"_id": "user"}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": quotation_send_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": quotation_send_migration, "applied_at": utcnow()})
 
     # Enforce the quotation lifecycle on existing installations as well as new
     # seeds: every quotation-capable role may archive, but permanent deletion
@@ -701,7 +740,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             else:
                 permissions.discard("quotations.delete")
             store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": quotation_lifecycle_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": quotation_lifecycle_migration, "applied_at": utcnow()})
 
     customer_access_migration = "customer-view-all-v1"
     if not store.find_one("system_migrations", {"_id": customer_access_migration}):
@@ -711,7 +750,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions = set(role.get("permissions", []))
                 permissions.add("customers.view_all")
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": customer_access_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": customer_access_migration, "applied_at": utcnow()})
 
     settings_controls_migration = "settings-controls-v1"
     if not store.find_one("system_migrations", {"_id": settings_controls_migration}):
@@ -729,7 +768,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                     "security.login_notifications.manage",
                 })
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": settings_controls_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": settings_controls_migration, "applied_at": utcnow()})
 
     # Backfill the navigation permissions introduced with the Payments,
     # Incentives and Credit Notes modules for the privileged roles. Existing
@@ -746,7 +785,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions = set(role.get("permissions", []))
                 permissions.update(navigation_permissions)
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": finance_navigation_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": finance_navigation_migration, "applied_at": utcnow()})
 
     # Reconcile the remaining finance navigation/entry permissions for the
     # standard sales roles from the canonical role policy. This is deliberately
@@ -762,7 +801,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions = set(role.get("permissions", []))
                 permissions.update(finance_permissions.intersection(canonical_permissions))
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": finance_role_baseline_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": finance_role_baseline_migration, "applied_at": utcnow()})
 
     incentive_delete_migration = "incentive-delete-admin-permissions-v1"
     if not store.find_one("system_migrations", {"_id": incentive_delete_migration}):
@@ -775,7 +814,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions = set(role.get("permissions", []))
                 permissions.add("incentives.delete")
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": incentive_delete_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": incentive_delete_migration, "applied_at": utcnow()})
 
     # Repair installations that already recorded the original migration but
     # later lost the Superadmin permission through a manual role edit/import.
@@ -788,7 +827,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             store.update_one("roles", {"_id": "superadmin"}, {
                 "permissions": sorted(set(role.get("permissions") or []).union({"incentives.delete"})),
             })
-        store.insert_one("system_migrations", {"_id": incentive_delete_repair, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": incentive_delete_repair, "applied_at": utcnow()})
 
     manager_finance_migration = "manager-finance-bank-details-v1"
     if not store.find_one("system_migrations", {"_id": manager_finance_migration}):
@@ -807,7 +846,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 if role_id == "admin":
                     permissions.discard("payments.confirm")
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": manager_finance_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": manager_finance_migration, "applied_at": utcnow()})
 
     # Order Confirmation deletion is an administrative control. Existing
     # installations need this permission backfilled explicitly; manager and
@@ -820,7 +859,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 permissions = set(role.get("permissions", []))
                 permissions.add("orders.delete")
                 store.update_one("roles", {"_id": role_id}, {"permissions": sorted(permissions)})
-        store.insert_one("system_migrations", {"_id": order_delete_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": order_delete_migration, "applied_at": utcnow()})
 
     # Repair installations where the original migration marker was written
     # before the role existed, or where an older role document was restored
@@ -834,12 +873,12 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             if role and "orders.delete" not in set(role.get("permissions") or []):
                 permissions = sorted(set(role.get("permissions") or []).union({"orders.delete"}))
                 store.update_one("roles", {"_id": role_id}, {"permissions": permissions})
-        store.insert_one("system_migrations", {"_id": order_delete_repair_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": order_delete_repair_migration, "applied_at": utcnow()})
 
     pricing_policy_migration = "eur-only-no-tax-v1"
     if not store.find_one("system_migrations", {"_id": pricing_policy_migration}):
         # This deliberately does not rewrite historical quotations or customer tax fields.
-        store.insert_one("system_migrations", {"_id": pricing_policy_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": pricing_policy_migration, "applied_at": utcnow()})
 
     incentive_percentage_migration = "incentive-percentage-v4-zero-rate"
     if not store.find_one("system_migrations", {"_id": incentive_percentage_migration}):
@@ -863,7 +902,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 configured = -1.0
             if configured not in {index / 2 for index in range(0, 201)}:
                 store.update_one("users", {"_id": user["_id"]}, {"incentive_percentage": 0.0})
-        store.insert_one("system_migrations", {"_id": incentive_percentage_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": incentive_percentage_migration, "applied_at": utcnow()})
 
     # Category-wise incentives are authoritative.  Do not infer a rate for
     # every category from the legacy scalar field; Superadmin must explicitly
@@ -879,7 +918,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         for config in legacy_configs:
             if config.get("product_id") and not config.get("category_id"):
                 store.delete_one("incentive_configurations", {"_id": config.get("_id")})
-        store.insert_one("system_migrations", {"_id": incentive_matrix_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": incentive_matrix_migration, "applied_at": utcnow()})
 
     # Explicit hierarchy/client-type migration.  Existing relationships are
     # preserved; only missing or invalid values receive the documented safe
@@ -895,7 +934,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             value = normalize_client_type(customer.get("client_type"))
             if customer.get("client_type") != value:
                 store.update_one("customers", {"_id": customer["_id"]}, {"client_type": value})
-        store.insert_one("system_migrations", {"_id": hierarchy_migration, "applied_at": utcnow()})
+        _insert_default(store, "system_migrations", {"_id": hierarchy_migration, "applied_at": utcnow()})
 
     # Defaults live in data, not in a frontend constant.  They are used only
     # for the manager allocation branch; existing per-user category settings
@@ -912,7 +951,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
     if existing_client_pricing:
         store.update_one("pricing_configurations", {"_id": "client-pricing"}, pricing_configuration)
     else:
-        store.insert_one("pricing_configurations", pricing_configuration)
+        _insert_default(store, "pricing_configurations", pricing_configuration)
     families = catalog["families"]
     canonical_products = catalog["products"]
     blanket_bars = catalog["blanket_bars"]
@@ -926,7 +965,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         if store.find_one("categories", {"_id": category["_id"]}):
             store.update_one("categories", {"_id": category["_id"]}, category)
         else:
-            store.insert_one("categories", category)
+            _insert_default(store, "categories", category)
 
     canonical_ids = {item["_id"] for item in canonical_products}
     existing_products, _ = store.list("products", limit=100_000)
@@ -947,7 +986,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                         item[field] = existing[field]
             store.update_one("products", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("products", item)
+            _insert_default(store, "products", item)
 
     canonical_bar_ids = {item["_id"] for item in blanket_bars}
     existing_bars, _ = store.list("blanket_bars", limit=1000)
@@ -966,7 +1005,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                         item[field] = existing[field]
             store.update_one("blanket_bars", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("blanket_bars", item)
+            _insert_default(store, "blanket_bars", item)
 
     blanket_category_ids = {item["_id"] for item in blanket_categories}
     for existing in store.list("blanket_categories", limit=1000)[0]:
@@ -976,7 +1015,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         if store.find_one("blanket_categories", {"_id": item["_id"]}):
             store.update_one("blanket_categories", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("blanket_categories", item)
+            _insert_default(store, "blanket_categories", item)
 
     # Machine names are canonical data, shared by blanket configuration and
     # the /machines API. User-recorded machines are intentionally preserved.
@@ -990,7 +1029,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         if store.find_one("machines", {"_id": machine["_id"]}):
             store.update_one("machines", {"_id": machine["_id"]}, machine)
         else:
-            store.insert_one("machines", machine)
+            _insert_default(store, "machines", machine)
 
     # Older demo seeds contained fabricated FX values. They are not valid
     # exchange-rate history and must never be used as a fallback.
@@ -1010,10 +1049,10 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             if store.find_one(collection, {"_id": item["_id"]}):
                 store.update_one(collection, {"_id": item["_id"]}, item)
             else:
-                store.insert_one(collection, item)
+                _insert_default(store, collection, item)
 
     if not store.find_one("app_settings", {"_id": "system"}):
-        store.insert_one("app_settings", {
+        _insert_default(store, "app_settings", {
             "_id": "system",
             "brand_name": "Moneda Technologies",
             "brand_logo_path": "/brand/image.png",
@@ -1078,7 +1117,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
     if demo_mode:
         company_id = "company-moneda-demo"
         if not store.find_one("companies", {"_id": company_id}):
-            store.insert_one("companies", {
+            _insert_default(store, "companies", {
                 "_id": company_id,
                 "name": "Moneda Technologies",
                 "legal_name": "Moneda Technologies",
@@ -1106,7 +1145,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
             "device_access_mode": "any_authorized_device",
         }
         if not demo_admin:
-            store.insert_one("users", {
+            _insert_default(store, "users", {
                 "_id": "user-demo-admin", "email": "demo@moneda.local", **demo_admin_fields,
             })
         else:
@@ -1122,7 +1161,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         for customer_id, name, contact, email in demo_customers:
             preferred_currency = "EUR" if customer_id == company_id else "INR"
             if not store.find_one("customers", {"_id": customer_id}):
-                store.insert_one("customers", {
+                _insert_default(store, "customers", {
                     "_id": customer_id, "customer_id": customer_id, "name": name, "company_name": name,
                     "contact_name": contact, "email": email, "phone": "+91 00000 00000",
                     "address": "Customer address pending", "country": "India", "preferred_currency": preferred_currency,
@@ -1142,6 +1181,7 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
                 })
 
 
+@_serialized_initializer
 def sync_underpacking_catalog(store: Store, data_directory: Path) -> dict[str, int]:
     """Reconcile live Underpacking rows without reseeding the whole app.
 
@@ -1183,7 +1223,7 @@ def sync_underpacking_catalog(store: Store, data_directory: Path) -> dict[str, i
         if store.find_one("products", {"_id": item["_id"]}):
             store.update_one("products", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("products", item)
+            _insert_default(store, "products", item)
         upserted += 1
 
     canonical_types = catalog["mpack_types"]
@@ -1195,18 +1235,19 @@ def sync_underpacking_catalog(store: Store, data_directory: Path) -> dict[str, i
         if store.find_one("mpack_types", {"_id": item["_id"]}):
             store.update_one("mpack_types", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("mpack_types", item)
+            _insert_default(store, "mpack_types", item)
 
     options = next((row for row in catalog["catalog_options"] if row.get("_id") == "mpacks"), None)
     if options:
         if store.find_one("catalog_options", {"_id": "mpacks"}):
             store.update_one("catalog_options", {"_id": "mpacks"}, options)
         else:
-            store.insert_one("catalog_options", options)
+            _insert_default(store, "catalog_options", options)
 
     return {"deactivated": deactivated, "canonical_products": upserted}
 
 
+@_serialized_initializer
 def sync_blanket_catalog(store: Store, data_directory: Path) -> dict[str, int]:
     """Reconcile blanket products so Mongo and the JSON catalogue share IDs."""
     catalog = _catalog_seed(data_directory)
@@ -1222,11 +1263,12 @@ def sync_blanket_catalog(store: Store, data_directory: Path) -> dict[str, int]:
         if store.find_one("products", {"_id": item["_id"]}):
             store.update_one("products", {"_id": item["_id"]}, item)
         else:
-            store.insert_one("products", item)
+            _insert_default(store, "products", item)
         upserted += 1
     return {"deactivated": deactivated, "canonical_products": upserted}
 
 
+@_serialized_initializer
 def sync_machine_catalog(store: Store, data_directory: Path) -> int:
     """Load the dedicated machine JSON into MongoDB on every startup."""
     document = _load(data_file(data_directory, "machines.json"))
@@ -1245,7 +1287,7 @@ def sync_machine_catalog(store: Store, data_directory: Path) -> int:
         if store.find_one("machines", {"_id": machine["_id"]}):
             store.update_one("machines", {"_id": machine["_id"]}, machine)
         else:
-            store.insert_one("machines", machine)
+            _insert_default(store, "machines", machine)
         updated += 1
     # Existing production blanket documents may predate machines.json. Keep
     # their configuration in sync so product detail, selectors and pricing all
@@ -1262,6 +1304,7 @@ def sync_machine_catalog(store: Store, data_directory: Path) -> int:
     return updated
 
 
+@_serialized_initializer
 def sync_commercial_units(store: Store) -> int:
     """Backfill the canonical commercial unit on existing product documents."""
     units = {"blankets": "pc", "mpacks": "box", "chemicals": "litre"}

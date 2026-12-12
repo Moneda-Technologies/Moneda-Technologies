@@ -88,6 +88,14 @@ class TransactionStore:
             return self.base.delete_one(collection, query)
         return self.base.db[collection].delete_one(query, session=self.session).deleted_count == 1
 
+    def unset_many(self, collection, query, fields):
+        if self.session is None:
+            return self.base.unset_many(collection, query, fields)
+        result = self.base.db[collection].update_many(query,
+            {"$unset": {field: "" for field in fields}, "$set": {"updated_at": utcnow()}},
+            session=self.session)
+        return result.modified_count
+
     def next_counter(self, name):
         if self.session is None:
             return self.base.next_counter(name)

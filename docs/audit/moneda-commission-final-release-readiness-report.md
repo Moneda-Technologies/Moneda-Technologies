@@ -141,3 +141,113 @@ Exact previously recorded temporary directory names, each beneath C:/Users/athul
 - `moneda-commission-ui-gOaeyf`
 - `moneda-commission-ui-mCzoSM`
 - `moneda-focused-rs-p8ybdz99`
+
+## Isolated Docker acceptance preflight - 2026-12-12
+
+Stage 1 failed. Stage 2 acceptance was not executed. MongoDB acceptance remains PASS. Trusted target/restore and database-compatible rollback remain NOT_VERIFIED and deferred.
+
+Docker Desktop and Docker client 29.9.3 are installed. Compose v5.7.0 responds. The active desktop-linux context is a local Windows named-pipe endpoint, but its dockerDesktopLinuxEngine pipe is absent. The default context's docker_engine pipe is also absent. Docker version returned client information and failed to reach either server. No alternate podman or nerdctl command was found on PATH.
+
+Observed free space is 25.99 GiB on C and 5.53 GiB on W. Engine storage availability and expanded image sizes cannot be established without a running daemon, so sufficient acceptance capacity is not certified.
+
+GitHub CI run 48948016715 completed successfully for e9237ec0ecaaf95381409ebccb48eadb23fdfefa. Its unexpired artifact is moneda-e9237ec0ecaaf95381409ebccb48eadb23fdfefa-48948016715-1, size 314,571,682 bytes. GitHub reports archive digest sha256:c66298d7e61942fd9dd035c324e7f2c4156d7f0bdff207008e31e0124272dda5. Artifact contents were not downloaded or verified. Image IDs and the release-manifest checksum remain uninspected. This metadata is not release integrity acceptance.
+
+Preflight used local Docker version/Compose/context queries, executable discovery, disk-space queries and read-only GitHub run/artifact/workflow metadata. The deployment workflow remains disabled_manually. No deployment or acceptance test ran.
+
+Required approved nonproduction environment:
+
+- A running dedicated Linux Docker Engine with Compose, reachable client and server, and verified local/isolated context ownership. The existing Docker Desktop Linux engine could satisfy this after approved startup, or an approved disposable Linux host can be supplied.
+- Storage for two expanded image sets, original bundles, synthetic database data, backup and restored copies, plus headroom. Capacity must be measured from the actual artifacts and engine storage.
+- Bash, Python3, realpath, flock, curl and sha256sum, with the actual controller's application/releases layout, synthetic runtime configuration, reviewed Compose project, existing isolated network and volumes, and baseline backend/frontend services.
+- The exact-SHA original bundle, its separately trusted manifest checksum and an accepted prior original bundle for rollback. Production credentials, mounts, accounts and customer/payment records are excluded.
+
+After approved preflight, the existing deferred procedure covers tamper rejection, exact image identity, startup/readiness, locking, synthetic schema/index and financial/job integrity, backup/restore, interruption/recovery and rollback to the prior bundle. None of those outcomes is marked passed here.
+
+Production was untouched. No service was started, database mutated, workflow enabled, commit made or push performed. The unrelated quotation-template edit is preserved. The Git index was empty at preflight. Release-gate configuration and original evidence remain unchanged. Automatic approval review blocked the initial shell-based report update; this document-only patch records the findings without infrastructure execution.
+
+
+## Concurrent backend startup diagnosis and local correction - 2026-12-12
+
+Release e9237ec0ecaaf95381409ebccb48eadb23fdfefa failed during actual isolated two-worker Gunicorn startup. Both workers ran create_app and ensure_business_logic_schema. Both could read the same absent permission before ordinary insert_one, causing E11000 on permissions._id dashboard.view. The backend exited 3 with OOMKilled=false. This is an application initialization race, independent of memory pressure. The currently loaded original image still contains the defect. No existing container was restarted or recreated and no replacement image was built.
+
+### Affected paths and correction
+
+backend/app/__init__.py calls optional seed, always-run ensure_business_logic_schema, blanket/underpacking/machine catalogue synchronization, commercial-unit synchronization, customer-assignment repair, financial receipt/quotation repair and optional provider/email-worker initialization. Gunicorn's existing two workers and four threads remain unchanged.
+
+The same missing-row then insert pattern existed in permissions, roles, system_migrations, pricing_configurations, categories, products, blanket_bars, blanket_categories, machines, catalogue options/types, app_settings and opt-in synthetic company/user/customer seeding. Atomic insertion alone does not serialize role permission merges or the effects preceding migration markers.
+
+The local source correction is limited to these files:
+
+- backend/app/services/seed.py adds _insert_default using the existing insert-only upsert_one, which maps to MongoDB $setOnInsert. Existing documents and customized permission fields are preserved. The original existing-record reconciliation and one-time migration policies remain unchanged.
+- The same file wraps seed, ensure_business_logic_schema and the four catalogue/commercial-unit synchronizers with a shared initialization transaction guard. The guard row is created once in system_migrations under startup-schema-catalog-guard-v1. Each independent initializer writes that existing row first inside publication.atomic. Concurrent snapshots encounter a write conflict and with_transaction retries the complete initializer before its migration reads and writes can interleave. This is per-initializer serialization, not a global transaction around all application startup.
+- Only a DuplicateKeyError while creating that guard can be accepted, and only when the reported keyPattern is exactly _id, the keyValue is the expected guard ID and a read confirms that exact guard record exists. Other unique-key errors and missing/unconfirmed conflicts propagate. There is no blanket duplicate-error suppression.
+- backend/app/finance/publication.py adds session-aware unset_many to TransactionStore because the existing opt-in seed uses that repository operation. MemoryStore delegates to its existing method; MongoDB uses update_many with the same session. No financial policy or transaction fallback changes.
+- backend/tests/test_startup_concurrency.py adds focused unit and explicit opt-in real-replica-set regressions.
+
+Migration markers and their protected changes commit together, with rollback on failure. The guard's revision/timestamps are operational synchronization metadata. Existing role customizations made after a completed migration remain authoritative. Existing canonical catalogue overwrite rules are retained deliberately. Startup now requires replica-set transaction support for these initialization operations, consistent with the application's existing financial startup transaction requirement. Demo/test MemoryStore uses its existing lock and rollback implementation.
+
+Other startup boundaries were reviewed. MongoStore index creation remains outside this guard and retains its existing bounded index retry handling. Customer-assignment repair is update-only. Receipt and quotation repair retain their existing preflight/transaction boundaries. Optional provider/worker setup remains separate. No claim is made that all application startup, external effects or concurrent administrative edits are globally atomic. The full-factory regression exercises the actual startup sequence on two processes.
+
+### Tests and actual results
+
+The final focused run passed 12 tests in 13.36 seconds. It used the unchanged loaded backend image with current app/tests mounted read-only in a separate resource-limited, unprivileged test container on the dedicated acceptance network. It ran pytest backend/tests/test_startup_concurrency.py with no cache provider. The original release container was not used as a test runner. No host production environment file or credentials were mounted.
+
+Coverage includes two missing-permission initializers, insert-only preservation, repeated initialization, customized permission and post-migration role preservation, expected versus unexpected duplicate-key handling, transactional rollback after a controlled schema failure, opt-in seed concurrency and repository unset support, synchronized real MongoDB initializer processes, and two complete application factory processes. Real processes use spawn rather than fork after a Mongo client starts its threads. Full factories use AUTO_SEED=false, synthetic keys and memory rate-limiting to isolate the startup question; Redis-backed limiter acceptance is not inferred from that test. Both factories reached a healthy /health response.
+
+The first replica-set test attempts failed at a fixture assertion comparing the insert method's microsecond/timezone-aware return with MongoDB's stored millisecond timestamps. The test now compares stored records before and after. This did not require changing stored dates or application timestamp semantics. The final synchronized test passed without that mismatch.
+
+The local offline regression selection passed 99 tests, with two integration tests explicitly skipped because the host runner has no test URI, in 45.62 seconds. It includes the new unit tests, receipt-repair and startup-sequencing regressions, business-role behavior, production cleanup/access guards, catalogue pricing and TDS tests. Both skipped integration cases were actually run and passed in the real container test above. No skipped integration result is counted as a runtime pass. No full backend or frontend suite was rerun for this focused Python correction. git diff --check passed.
+
+### Synthetic data and evidence preservation
+
+Real tests used uniquely named moneda_startup_regression_* databases, never moneda_acceptance_bf4434a3. Test databases were retained, including failed fixture-attempt databases. The original acceptance database's complete ordered EJSON snapshot hash matched before and after every final check. No database was deleted, reset or repaired to hide the original failure. Existing synthetic volumes and original failure logs remain intact.
+
+Evidence is retained outside the repository under E:/MonedaReleaseAcceptance/prepared-moneda-acceptance-e9237ec-bf4434a3:
+
+- original-concurrent-startup-failure.log captures the original backend failure.
+- startup-regression-final.log retains the first successful full-factory run.
+- startup-regression-barrier-final.log retains the final synchronized 12-test run.
+- startup-local-regressions.log retains the 99-pass local regression selection.
+- acceptance-db-before-startup-regression.sha256 records the original acceptance snapshot.
+- startup-source-hashes.json identifies the exact mounted source/test files.
+
+The final complete-factory test database is moneda_startup_regression_4be56baae3a54b65a28814ffe745b8b7. The final initializer test prints its separate database ID in the retained runtime output. Test containers were short-lived and removed after exit; no original acceptance service was removed or restarted.
+
+### Safety and remaining execution boundary
+
+This local correction is validated through mounted source, not a rebuilt or replaced release image. The existing backend remains exited 3 and the frontend has not been started. Validation of a newly built candidate and actual Gunicorn container startup requires separate review/authorization. No acceptance success is claimed for the original failing image and no release-gate status was changed.
+
+Branch remains main and the index is empty. The previous uncommitted report content is retained, with this section appended. The unrelated quotation-template edit is preserved. No commit, push, image rebuild/replacement, existing-container restart, workflow enablement, production/VPS access or payout occurred. Stop after this diagnosis and focused local validation.
+
+
+## Separate Docker candidate validation - 2026-12-12
+
+The concurrent startup correction passed actual Gunicorn startup in a newly built isolated candidate. The original release image and failed container remain unchanged. No release gate was changed.
+
+Candidate tag: `moneda-acceptance-backend:startupfix-7b3be13dd1f0`. Candidate image ID: `sha256:e1476b28d3be8c11a3247692d0e58926654d88f6c9dd28556931b7af0b8f5e47`. Source-manifest identity: `7b3be13dd1f03e9ff8669d41b61360e9efb9454ff665f6f93a642a9d64c3a334`. Base commit is `e9237ec0ecaaf95381409ebccb48eadb23fdfefa` plus the local uncommitted startup changes. This is a test-only dirty-tree candidate, not the original validated release. A dedicated build context copied 193 selected backend/data/template/brand files from current local source and the existing backend Dockerfile. It excluded environment files, logs, generated runtime data, Git metadata and production exports. Source hashes and image labels identify the exact copied contents. The existing unrelated quotation-template edit was included because this build used the current working tree; that edit was not altered. PDF layout behavior was not evaluated by this startup test.
+
+The intended code diff remains the two initializer/repository source files and the new startup regression test described above. No production configuration or credentials were introduced. No application source was changed during this Docker validation. The Dockerfile CMD remains Gunicorn with two workers and four threads, 120-second timeout.
+
+### Actual Docker test results
+
+| Test | Actual result |
+| --- | --- |
+| Fresh database | New `moneda_candidate_startup_86668ac1b2` with deliberate synthetic custom permission and role fixtures. No reuse of the earlier partial acceptance database. |
+| Two independent application containers | `moneda-startupfix-86668ac1b2-a` and `moneda-startupfix-86668ac1b2-b` launched concurrently against the same fresh database and existing isolated Redis. |
+| Gunicorn concurrency | Each container had two live workers, four total, with original image startup command. Both remained running/healthy; no DuplicateKeyError or Worker failed to boot appeared in logs. |
+| Backend health | Both /health responses reported status healthy, MongoDB connected, indexes_ready true and Redis-backed rate limiter. Health was tested inside each container with no host port published. |
+| Concurrent defaults | 93 distinct permissions, four roles, six migration/guard markers, 15 products and 61 machines, with matching unique ID counts and expected index inventories. |
+| Existing customized data | Existing permission document stayed exactly unchanged. Custom role name/extra fields and installation-specific permission survived initial migration. |
+| Repeated startup | One planned restart of candidate A after health passed. Its two workers and healthy status returned. Post-migration role customization and original permission were unchanged, and completed migration markers were identical, excluding the operational guard. Candidate B remained running. |
+| Failure handling | No candidate startup failed. No failure-restart loop was used. Build/runtime logs and synthetic database state were preserved. |
+| Original state | Original acceptance database canonical EJSON hash matched before/after. Original image tag still resolves to its original ID. All six original bundle file hashes match. Original backend remains exited with code 3 and OOMKilled=false. |
+
+Both candidates are left healthy/running for inspection, using dedicated test PDF/upload volumes, the existing isolated network, a fresh synthetic database and Redis DB 2. The original prepared frontend was not started. No original service, database or volume was recreated, reset, removed or repaired. No Docker cleanup or prune was performed.
+
+### Evidence and remaining scope
+
+Evidence directory: `E:/MonedaReleaseAcceptance/prepared-moneda-acceptance-e9237ec-bf4434a3/candidate-startup-82cf24b3`. It contains build.log, candidate.iid, identity.json, source-manifest.json, candidate-image.json, test-candidate.py, runtime.log, runtime-results.json, original-db.sha256, original-bundle-hashes.json, both application logs and pre-repeat logs. The test harness contains the exact Docker commands and bounded readiness checks. Candidate image labels record the base commit and full source identity.
+
+This validates the local startup fix in an actual separately built image with two Gunicorn workers and Redis. It does not establish immutable release-bundle acceptance, backup/restore, controller lock/interruption behavior, prior-image rollback, production TLS/login/provider behavior or PDF layout. Full financial regression acceptance and release-gate changes were not inferred from backend readiness. No frontend was started and no payout occurred.
+
+No commit or push was made. Branch remains main and the index is empty. The unrelated user edit is preserved, VPS deployment remains disabled_manually, and no production/VPS connection occurred. Stop after this validation.
