@@ -1,0 +1,26 @@
+python : test_current_mongo_gate_blocks_release (test_release.ReleaseTests.test_current_mongo_gate_blocks_release) ... 
+ok
+At line:2 char:65
++ ... rrent.txt"; python -m unittest discover -s scripts/tests -v *> "$runR ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_current_mo...release) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_each_transferred_file_tamper_is_rejected 
+(test_release.ReleaseTests.test_each_transferred_file_tamper_is_rejected) ... ok
+test_full_commit_only (test_release.ReleaseTests.test_full_commit_only) ... ok
+test_gate_requires_real_evidence_path_not_checkbox 
+(test_release.ReleaseTests.test_gate_requires_real_evidence_path_not_checkbox) ... ok
+test_manifest_verifies_exact_source_and_bytes 
+(test_release.ReleaseTests.test_manifest_verifies_exact_source_and_bytes) ... ok
+test_manual_workflow_has_no_automatic_deployment_path 
+(test_release.ReleaseTests.test_manual_workflow_has_no_automatic_deployment_path) ... ok
+test_server_path_never_builds_or_resolves_branch 
+(test_release.ReleaseTests.test_server_path_never_builds_or_resolves_branch) ... ok
+test_unexpected_manifest_path_and_wrong_image_rejected 
+(test_release.ReleaseTests.test_unexpected_manifest_path_and_wrong_image_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.227s
+
+OK

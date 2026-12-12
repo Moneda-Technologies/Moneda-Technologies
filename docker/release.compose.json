@@ -1,0 +1,22 @@
+{
+  "services": {
+    "backend": {
+      "image": "${MONEDA_BACKEND_IMAGE:?}",
+      "restart": "unless-stopped",
+      "env_file": "${MONEDA_APP_DIRECTORY:?}/.env",
+      "environment": {"DEMO_MODE": "false", "RATELIMIT_STORAGE_URI": "redis://redis:6379/0"},
+      "ports": ["127.0.0.1:5005:5005"],
+      "volumes": ["pdfs:/app/generated/quotations", "uploads:/app/uploads"]
+    },
+    "frontend": {
+      "image": "${MONEDA_FRONTEND_IMAGE:?}",
+      "restart": "unless-stopped",
+      "ports": ["127.0.0.1:3005:80"]
+    }
+  },
+  "networks": {"default": {"external": true, "name": "${MONEDA_COMPOSE_PROJECT:?}_default"}},
+  "volumes": {
+    "pdfs": {"external": true, "name": "${MONEDA_COMPOSE_PROJECT:?}_moneda_pdfs"},
+    "uploads": {"external": true, "name": "${MONEDA_COMPOSE_PROJECT:?}_moneda_uploads"}
+  }
+}

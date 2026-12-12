@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from app.catalog.documents import present_product
 
 
 # These IDs/names are retained only so historical quotations can still render;
@@ -33,7 +34,7 @@ def get_active_catalog_products(store: Any, family_id: str | None = None) -> lis
     # remains available only to historical records, never to selectors/pricing.
     if family_id == "mpacks":
         rows = [row for row in rows if row.get("_id") == "mtech-mpack"]
-    return rows
+    return [present_product(row) for row in rows]
 
 
 def get_active_catalog_product(store: Any, product_id: Any) -> dict[str, Any] | None:
@@ -46,4 +47,4 @@ def get_active_catalog_product(store: Any, product_id: Any) -> dict[str, Any] | 
         return None
     if row.get("category_id") == "mpacks" and row.get("_id") != "mtech-mpack":
         return None
-    return row
+    return present_product(row)

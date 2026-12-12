@@ -1,0 +1,306 @@
+................................FFF.........F.F.F.FF........FFFFFF...... [  5%]
+..F.F.....FFFFFFF....FFFF............................................F.. [ 10%]
+........................................................................ [ 15%]
+........................................................................ [ 21%]
+........................................................................ [ 26%]
+........................................................................ [ 31%]
+........................................................................ [ 37%]
+........................................................................ [ 42%]
+........................................................................ [ 47%]
+........................................................................ [ 53%]
+........................................................................ [ 58%]
+........................................................................ [ 63%]
+...................FFFF................................................. [ 69%]
+........................................................................ [ 74%]
+..FFF................................................................... [ 79%]
+.....................F........F................FFFF..................... [ 85%]
+........................................................................ [ 90%]
+.....................................F.................................. [ 95%]
+........................................................                 [100%]
+================================== FAILURES ===================================
+_____ test_customer_creation_assigns_creator_and_me_uses_canonical_access _____
+backend\tests\test_api.py:387: in test_customer_creation_assigns_creator_and_me_uses_canonical_access
+    assert response.status_code == 201
+E   assert 401 == 201
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+______ test_admin_customer_assignment_is_server_enforced_and_idempotent _______
+backend\tests\test_api.py:417: in test_admin_customer_assignment_is_server_enforced_and_idempotent
+    assert denied.status_code == 403
+E   assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+__ test_customer_access_migration_promotes_explicit_legacy_user_relationship __
+backend\tests\test_api.py:434: in test_customer_access_migration_promotes_explicit_legacy_user_relationship
+    assert response.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+______________ test_quotation_sequence_and_snapshot_immutability ______________
+backend\tests\test_api.py:617: in test_quotation_sequence_and_snapshot_immutability
+    assert quote.json["data"]["quotation_number"] == "MT-MONEDA-DEMO-001"
+E   AssertionError: assert 'MT-MONEDA-001' == 'MT-MONEDA-DEMO-001'
+E     
+E     - MT-MONEDA-DEMO-001
+E     ?           -----
+E     + MT-MONEDA-001
+____ test_sent_quotation_can_be_resent_without_duplication_and_logs_event _____
+backend\tests\test_api.py:672: in test_sent_quotation_can_be_resent_without_duplication_and_logs_event
+    assert first.status_code == 200
+E   assert 422 == 200
+E    +  where 422 = <WrapperTestResponse streamed [422 UNPROCESSABLE ENTITY]>.status_code
+_________ test_customer_specific_quotation_sequences_are_independent __________
+backend\tests\test_api.py:738: in test_customer_specific_quotation_sequences_are_independent
+    assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+_______________ test_customer_carts_are_isolated_and_persistent _______________
+backend\tests\test_api.py:768: in test_customer_carts_are_isolated_and_persistent
+    assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+___________ test_customer_code_is_stable_when_customer_name_changes ___________
+backend\tests\test_api.py:793: in test_customer_code_is_stable_when_customer_name_changes
+    assert before["customer_code"] == "NORTHSTAR"
+           ^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: 'NoneType' object is not subscriptable
+______________ test_india_price_preview_ignores_legacy_gst_flags ______________
+backend\tests\test_api.py:913: in test_india_price_preview_ignores_legacy_gst_flags
+    assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+________ test_price_preview_quantity_ten_keeps_explicit_zero_discount _________
+backend\tests\test_api.py:934: in test_price_preview_quantity_ten_keeps_explicit_zero_discount
+    assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+__________ test_price_preview_discount_options_are_authoritative[0] ___________
+backend\tests\test_api.py:991: in test_price_preview_discount_options_are_authoritative
+    assert response.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <WrapperTestResponse streamed [404 NOT FOUND]>.status_code
+_________ test_price_preview_discount_options_are_authoritative[0.5] __________
+backend\tests\test_api.py:991: in test_price_preview_discount_options_are_authoritative
+    assert response.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <WrapperTestResponse streamed [404 NOT FOUND]>.status_code
+__________ test_price_preview_discount_options_are_authoritative[1] ___________
+backend\tests\test_api.py:991: in test_price_preview_discount_options_are_authoritative
+    assert response.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <WrapperTestResponse streamed [404 NOT FOUND]>.status_code
+_________ test_price_preview_discount_options_are_authoritative[2.5] __________
+backend\tests\test_api.py:991: in test_price_preview_discount_options_are_authoritative
+    assert response.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <WrapperTestResponse streamed [404 NOT FOUND]>.status_code
+_ test_order_update_is_noop_for_duplicate_payload_and_archives_each_revision_once _
+backend\tests\test_api.py:1295: in test_order_update_is_noop_for_duplicate_payload_and_archives_each_revision_once
+    assert archive.company_versions == [f"{order['_id']}-v02"]
+E   AssertionError: assert [] == ['8bc817b1-8a...e9c0f1b6-v02']
+E     
+E     Right contains one more item: '8bc817b1-8a63-4c76-bf3b-e73ee9c0f1b6-v02'
+E     Use -v to get more diff
+____ test_superadmin_price_lists_use_real_server_assets_and_audit_delivery ____
+backend\tests\test_api.py:1378: in test_superadmin_price_lists_use_real_server_assets_and_audit_delivery
+    assert sent.status_code == 200
+E   assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+_______________ test_user_can_convert_own_authorized_quotation ________________
+backend\tests\test_api.py:1502: in test_user_can_convert_own_authorized_quotation
+    assert configuration.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+_______ test_user_cannot_convert_another_users_quotation_outside_scope ________
+backend\tests\test_api.py:1522: in test_user_cannot_convert_another_users_quotation_outside_scope
+    assert denied.status_code == 403
+E   assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+___ test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm ___
+backend\tests\test_api.py:1543: in test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm
+    assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
+E   AssertionError: assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+E    +    where <WrapperTestResponse streamed [401 UNAUTHORIZED]> = get('/api/v1/incentives/finance-owner-incentive')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+______ test_authorized_admin_can_view_and_record_payment_but_not_confirm ______
+backend\tests\test_api.py:1577: in test_authorized_admin_can_view_and_record_payment_but_not_confirm
+    assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
+E   AssertionError: assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+E    +    where <WrapperTestResponse streamed [401 UNAUTHORIZED]> = get('/api/v1/incentives/finance-admin-incentive')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+________ test_order_confirmation_configuration_is_server_authoritative ________
+backend\tests\test_api.py:1603: in test_order_confirmation_configuration_is_server_authoritative
+    assert response.status_code == 201
+E   assert 403 == 201
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+____ test_order_confirmation_rejects_more_than_five_additional_recipients _____
+backend\tests\test_api.py:1623: in test_order_confirmation_rejects_more_than_five_additional_recipients
+    assert response.status_code == 422
+E   assert 403 == 422
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+________ test_order_confirmation_rejects_invalid_additional_recipient _________
+backend\tests\test_api.py:1636: in test_order_confirmation_rejects_invalid_additional_recipient
+    assert response.status_code == 422
+E   assert 403 == 422
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+_________________ test_non_superadmin_cannot_confirm_payment __________________
+backend\tests\test_api.py:1712: in test_non_superadmin_cannot_confirm_payment
+    assert response.status_code == 403
+E   assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+__________ test_category_incentive_configuration_is_superadmin_only ___________
+backend\tests\test_api.py:1722: in test_category_incentive_configuration_is_superadmin_only
+    assert listed.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+____________ test_india_inr_display_creates_eur_tax_free_quotation ____________
+backend\tests\test_api.py:1743: in test_india_inr_display_creates_eur_tax_free_quotation
+    assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+_______ test_magnum_price_preview_uses_seeded_eur_price_and_exact_area ________
+backend\tests\test_api.py:1816: in test_magnum_price_preview_uses_seeded_eur_price_and_exact_area
+    assert response.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <WrapperTestResponse streamed [404 NOT FOUND]>.status_code
+___________ test_user_cannot_read_or_modify_incentive_configuration ___________
+backend\tests\test_business_restructure.py:264: in test_user_cannot_read_or_modify_incentive_configuration
+    assert client.get("/api/v1/admin/incentive-configurator").status_code == 403
+E   AssertionError: assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+E    +    where <WrapperTestResponse streamed [401 UNAUTHORIZED]> = get('/api/v1/admin/incentive-configurator')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+__ test_crm_is_company_wide_without_selected_customer_and_resolves_identity ___
+backend\tests\test_crm_company_wide.py:15: in test_crm_is_company_wide_without_selected_customer_and_resolves_identity
+    assert rows["crm-linked"]["customer_name"]
+E   assert None
+__ test_crm_customer_filter_and_lead_creation_do_not_require_header_context ___
+backend\tests\test_crm_company_wide.py:31: in test_crm_customer_filter_and_lead_creation_do_not_require_header_context
+    assert response.status_code == 200
+E   assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+_________________ test_crm_ignores_header_customer_by_default _________________
+backend\tests\test_crm_company_wide.py:49: in test_crm_ignores_header_customer_by_default
+    assert authenticated.post("/api/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+____________ test_crm_reminders_ignore_header_customer_by_default _____________
+backend\tests\test_crm_company_wide.py:66: in test_crm_reminders_ignore_header_customer_by_default
+    assert authenticated.post("/api/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/companies/select-customer', json={'customer_id': 'customer-demo-1'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+_________ test_email_change_requires_allowed_domain_and_verification __________
+backend\tests\test_email_change.py:26: in test_email_change_requires_allowed_domain_and_verification
+    assert client.post("/api/v1/profile/email-change/request", json={"email": "new@gmail.com"}).status_code == 422
+E   AssertionError: assert 403 == 422
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/profile/email-change/request', json={'email': 'new@gmail.com'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+_________ test_email_change_resend_and_cancel_preserve_current_email __________
+backend\tests\test_email_change.py:49: in test_email_change_resend_and_cancel_preserve_current_email
+    assert client.post("/api/v1/profile/email-change/request", json={"email": "first@chemo.in"}).status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = post('/api/v1/profile/email-change/request', json={'email': 'first@chemo.in'})
+E    +      where post = <ReportingClient <Flask 'app'>>.post
+__________________ test_email_change_rejects_duplicate_email __________________
+backend\tests\test_email_change.py:67: in test_email_change_rejects_duplicate_email
+    assert response.status_code == 409
+E   assert 403 == 409
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+_________ test_superadmin_can_delete_oc_and_lower_roles_remain_denied _________
+backend\tests\test_order_deletion.py:48: in test_superadmin_can_delete_oc_and_lower_roles_remain_denied
+    assert listed.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+______ test_normal_user_cannot_list_or_create_for_an_unassigned_customer ______
+backend\tests\test_payment_state_machine.py:155: in test_normal_user_cannot_list_or_create_for_an_unassigned_customer
+    assert allowed.status_code == 201
+E   assert 401 == 201
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+_____________ test_roles_endpoints_are_explicitly_superadmin_only _____________
+backend\tests\test_production_cleanup.py:33: in test_roles_endpoints_are_explicitly_superadmin_only
+    assert client.get("/api/v1/admin/roles").status_code == 403
+E   AssertionError: assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+E    +    where <WrapperTestResponse streamed [401 UNAUTHORIZED]> = get('/api/v1/admin/roles')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+______________ test_user_role_options_do_not_expose_permissions _______________
+backend\tests\test_production_cleanup.py:47: in test_user_role_options_do_not_expose_permissions
+    assert response.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+______ test_working_order_delete_is_superadmin_only_and_dependency_safe _______
+backend\tests\test_production_cleanup.py:65: in test_working_order_delete_is_superadmin_only_and_dependency_safe
+    assert client.delete(f"/api/v1/orders/{safe['_id']}", json={"reason": "Denied"}).status_code == 403
+E   AssertionError: assert 401 == 403
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+E    +    where <WrapperTestResponse streamed [401 UNAUTHORIZED]> = delete('/api/v1/orders/safe-working-order-delete', json={'reason': 'Denied'})
+E    +      where delete = <ReportingClient <Flask 'app'>>.delete
+_______________ test_payment_summary_uses_authorized_final_ocs ________________
+backend\tests\test_production_cleanup.py:123: in test_payment_summary_uses_authorized_final_ocs
+    assert response.status_code == 200
+E   assert 401 == 200
+E    +  where 401 = <WrapperTestResponse streamed [401 UNAUTHORIZED]>.status_code
+__________ test_invited_user_uses_existing_customer_assignment_model __________
+backend\tests\test_user_invitation.py:142: in test_invited_user_uses_existing_customer_assignment_model
+    assert response.status_code == 201
+E   assert 422 == 201
+E    +  where 422 = <WrapperTestResponse streamed [422 UNPROCESSABLE ENTITY]>.status_code
+=========================== short test summary info ===========================
+FAILED backend/tests/test_api.py::test_customer_creation_assigns_creator_and_me_uses_canonical_access
+FAILED backend/tests/test_api.py::test_admin_customer_assignment_is_server_enforced_and_idempotent
+FAILED backend/tests/test_api.py::test_customer_access_migration_promotes_explicit_legacy_user_relationship
+FAILED backend/tests/test_api.py::test_quotation_sequence_and_snapshot_immutability
+FAILED backend/tests/test_api.py::test_sent_quotation_can_be_resent_without_duplication_and_logs_event
+FAILED backend/tests/test_api.py::test_customer_specific_quotation_sequences_are_independent
+FAILED backend/tests/test_api.py::test_customer_carts_are_isolated_and_persistent
+FAILED backend/tests/test_api.py::test_customer_code_is_stable_when_customer_name_changes
+FAILED backend/tests/test_api.py::test_india_price_preview_ignores_legacy_gst_flags
+FAILED backend/tests/test_api.py::test_price_preview_quantity_ten_keeps_explicit_zero_discount
+FAILED backend/tests/test_api.py::test_price_preview_discount_options_are_authoritative[0]
+FAILED backend/tests/test_api.py::test_price_preview_discount_options_are_authoritative[0.5]
+FAILED backend/tests/test_api.py::test_price_preview_discount_options_are_authoritative[1]
+FAILED backend/tests/test_api.py::test_price_preview_discount_options_are_authoritative[2.5]
+FAILED backend/tests/test_api.py::test_order_update_is_noop_for_duplicate_payload_and_archives_each_revision_once
+FAILED backend/tests/test_api.py::test_superadmin_price_lists_use_real_server_assets_and_audit_delivery
+FAILED backend/tests/test_api.py::test_user_can_convert_own_authorized_quotation
+FAILED backend/tests/test_api.py::test_user_cannot_convert_another_users_quotation_outside_scope
+FAILED backend/tests/test_api.py::test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm
+FAILED backend/tests/test_api.py::test_authorized_admin_can_view_and_record_payment_but_not_confirm
+FAILED backend/tests/test_api.py::test_order_confirmation_configuration_is_server_authoritative
+FAILED backend/tests/test_api.py::test_order_confirmation_rejects_more_than_five_additional_recipients
+FAILED backend/tests/test_api.py::test_order_confirmation_rejects_invalid_additional_recipient
+FAILED backend/tests/test_api.py::test_non_superadmin_cannot_confirm_payment
+FAILED backend/tests/test_api.py::test_category_incentive_configuration_is_superadmin_only
+FAILED backend/tests/test_api.py::test_india_inr_display_creates_eur_tax_free_quotation
+FAILED backend/tests/test_api.py::test_magnum_price_preview_uses_seeded_eur_price_and_exact_area
+FAILED backend/tests/test_business_restructure.py::test_user_cannot_read_or_modify_incentive_configuration
+FAILED backend/tests/test_crm_company_wide.py::test_crm_is_company_wide_without_selected_customer_and_resolves_identity
+FAILED backend/tests/test_crm_company_wide.py::test_crm_customer_filter_and_lead_creation_do_not_require_header_context
+FAILED backend/tests/test_crm_company_wide.py::test_crm_ignores_header_customer_by_default
+FAILED backend/tests/test_crm_company_wide.py::test_crm_reminders_ignore_header_customer_by_default
+FAILED backend/tests/test_email_change.py::test_email_change_requires_allowed_domain_and_verification
+FAILED backend/tests/test_email_change.py::test_email_change_resend_and_cancel_preserve_current_email
+FAILED backend/tests/test_email_change.py::test_email_change_rejects_duplicate_email
+FAILED backend/tests/test_order_deletion.py::test_superadmin_can_delete_oc_and_lower_roles_remain_denied
+FAILED backend/tests/test_payment_state_machine.py::test_normal_user_cannot_list_or_create_for_an_unassigned_customer
+FAILED backend/tests/test_production_cleanup.py::test_roles_endpoints_are_explicitly_superadmin_only
+FAILED backend/tests/test_production_cleanup.py::test_user_role_options_do_not_expose_permissions
+FAILED backend/tests/test_production_cleanup.py::test_working_order_delete_is_superadmin_only_and_dependency_safe
+FAILED backend/tests/test_production_cleanup.py::test_payment_summary_uses_authorized_final_ocs
+FAILED backend/tests/test_user_invitation.py::test_invited_user_uses_existing_customer_assignment_model
+42 failed, 1310 passed in 920.62s (0:15:20)

@@ -142,6 +142,7 @@ export interface Category {
 export interface CatalogOption { id: string; name: string }
 
 export interface Product {
+  tds?: { url: string } | null;
   _id: string;
   article_no?: string;
   sku: string;

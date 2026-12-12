@@ -20,8 +20,9 @@ from app.finance.service import (
     linked_records_for_order,
     money,
     payment_amount,
-    payment_rollup,
+    payment_rollup, payment_read_summary,
     recompute_incentive_totals,
+    read_incentive_totals,
     sync_order_payment_state,
 )
 from app.finance.bank_details import (
@@ -34,15 +35,147 @@ from app.finance.bank_details import (
 )
 from app.middleware.access import current_user, customer_access_ids_for_user, customer_record, enforce_customer, login_required, permission_required, permission_required_any
 from app.repositories.store import utcnow
-from app.services.audit import audit
+from app.services.audit import audit as _legacy_audit
+from app.finance.publication import (
+    PublicationError, TransactionStore, atomic_request, current_store,
+    audit_event, confirm_receipt, source_order,
+    require_receipt_source_live,
+)
+from app.finance.receipt_policy import receipt_eur
 from app.services.business_logic import accessible_user_ids
 
 
 bp = Blueprint("finance", __name__, url_prefix="/api")
 
 
+@bp.errorhandler(PublicationError)
+def _financial_policy_error(exc):
+    return failure(str(exc), status=exc.status, error=exc.code)
+
+
+def _settlement_response(operation):
+    try:
+        return success(operation())
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+
+
+@bp.get("/commission-settlements/balances")
+@login_required
+def settlement_balances():
+    if request.args.get("view") == "workspace":
+        actor = current_user() or {}
+        if actor.get("role_id") not in {"superadmin", "admin", "user", "manager", "manager_sales_admin"}:
+            return failure("Commission access denied", status=403)
+        from app.finance.commission_view import commission_view
+        allowed = set(accessible_user_ids(_store(), actor)) | {actor.get("_id")}
+        def visible(parent, entry):
+            if not _can_view_incentive(parent, actor):
+                return False
+            if entry is None:
+                return True
+            if entry.get("recipient_category") == "CUSTOMER_INCENTIVE":
+                return _customer_incentive_visibility(actor)
+            if actor.get("role_id") == "user":
+                return entry.get("recipient_id") == actor.get("_id")
+            if actor.get("role_id") in {"manager", "manager_sales_admin"}:
+                return entry.get("recipient_id") in allowed
+            return True
+        return _settlement_response(lambda: commission_view(_store(), actor, request.args, visible))
+    if not _superadmin():
+        return failure("Only a Superadmin can review settlement balances", status=403, error="superadmin_required")
+    from app.finance.settlements import balances
+    return _settlement_response(lambda: balances(_store()))
+
+
+@bp.get("/commission-settlements/<settlement_id>")
+@login_required
+def get_settlement(settlement_id):
+    if not _superadmin():
+        return failure("Only a Superadmin can review settlements", status=403, error="superadmin_required")
+    from app.finance.settlements import settlement
+    return _settlement_response(lambda: settlement(_store(), settlement_id))
+
+
+@bp.post("/commission-settlements/approve")
+@login_required
+def approve_settlement():
+    from app.finance.settlements import approve
+    return _settlement_response(lambda: approve(_store(), current_user() or {}, request.get_json(silent=True)))
+
+
+@bp.post("/commission-settlements/authorize-action")
+@login_required
+def authorize_settlement_action():
+    from app.finance.settlements import action_authorization
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) - {"action", "request", "settlement_id"}:
+        return failure("Invalid authorization request", status=422)
+    return _settlement_response(lambda: action_authorization(_store(), current_user() or {},
+        body.get("action"), body.get("request"), body.get("settlement_id")))
+
+
+@bp.post("/commission-settlements/<settlement_id>/record-payment")
+@login_required
+def record_settlement_payment(settlement_id):
+    from app.finance.settlements import finish
+    return _settlement_response(lambda: finish(_store(), current_user() or {}, settlement_id, request.get_json(silent=True)))
+
+
+@bp.post("/commission-settlements/<settlement_id>/cancel")
+@login_required
+def cancel_settlement(settlement_id):
+    from app.finance.settlements import finish
+    return _settlement_response(lambda: finish(_store(), current_user() or {}, settlement_id, request.get_json(silent=True), cancel=True))
+
+
+@bp.post("/commission-reversals")
+@login_required
+def reverse_commission():
+    from app.finance.settlements import reverse
+    return _settlement_response(lambda: reverse(_store(), current_user() or {}, request.get_json(silent=True)))
+
+
 def _store():
-    return current_app.extensions["store"]
+    return current_store(current_app.extensions["store"])
+
+
+def audit(action, entity, entity_id=None, metadata=None):
+    store = _store()
+    if isinstance(store, TransactionStore):
+        return audit_event(store, current_user() or {}, action, entity, entity_id, metadata)
+    return _legacy_audit(action, entity, entity_id, metadata)
+
+
+@bp.get("/commission-ledger")
+@login_required
+def commission_ledger():
+    """Superadmin read-only accrual view; existing incentive APIs stay compatible."""
+    if not _superadmin():
+        return failure("Only a Superadmin can review the commission ledger", status=403, error="superadmin_required")
+    from app.finance.ledger import reconcile_ledger
+    try:
+        report = reconcile_ledger(_store())
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+    filters = {field: request.args[field] for field in ("recipient_id", "recipient_category", "currency") if request.args.get(field)}
+    rows = [row for row in report["entries"] if all(row.get(key) == value for key, value in filters.items())]
+    balances = [row for row in report["balances"] if all(row.get(key) == value for key, value in filters.items())]
+    return success({"items": rows, "total": len(rows), "balances": balances,
+                    "balance_basis": report["balance_basis"], "read_only": True,
+                    "reconciliation_complete": report["complete"]})
+
+
+@bp.get("/commission-ledger/reconciliation")
+@login_required
+def commission_ledger_reconciliation():
+    if not _superadmin():
+        return failure("Only a Superadmin can reconcile commission records", status=403, error="superadmin_required")
+    from app.finance.ledger import reconcile_ledger
+    try:
+        return success(reconcile_ledger(_store()))
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
 
 
 def _email(value: object) -> str:
@@ -131,7 +264,26 @@ def _serialize_incentive_for_actor(
     are also filtered to the signed-in user's permitted recipient scope.
     """
     actor = actor or current_user() or {}
-    result = {**row}
+    # Parent copies are unsafe: aliases, nested person snapshots and exact
+    # aggregates can reveal recipients excluded from the visible line array.
+    public_fields = {
+        "_id", "order_id", "oc_id", "quotation_id", "invoice_id", "customer_id", "customer_name_snapshot",
+        "order_number", "oc_number", "order_amount", "payment_status", "status", "created_at", "updated_at",
+        "payment_confirmation_date", "incentive_activation_date", "incentive_due_date", "incentive_currency_snapshot",
+        "calculation_engine_version", "commission_publication_id", "commission_ledger_version", "commission_publication_state",
+        "source_order_id", "final_oc_id", "pricing_snapshot_at", "pricing_snapshot_source", "incentive_source_context",
+        "cancelled_at", "cancelled_by", "cancelled_reason", "financial_locked", "salesperson_id",
+    }
+    result = {key: row[key] for key in public_fields if key in row}
+    if isinstance(result.get("incentive_source_context"), dict):
+        context = result["incentive_source_context"]
+        result["incentive_source_context"] = {key: context[key] for key in ("source", "order_id", "oc_id", "quotation_id", "pricing_snapshot_at", "master_currency") if key in context}
+    customer = row.get("customer_snapshot") or {}
+    result["date_review_required"] = bool(row.get("date_review_required"))
+    result["date_review_fields"] = list(row.get("date_review_fields") or [])
+    result["customer_snapshot"] = {key: customer[key] for key in ("_id", "name", "company_name", "customer_code", "country", "country_code", "client_type", "account_type") if key in customer}
+    salesperson = row.get("salesperson_snapshot") or {}
+    result["salesperson_snapshot"] = {key: salesperson[key] for key in ("_id", "name", "email", "role_id") if key in salesperson}
     lines = [dict(line) for line in (row.get("incentive_lines") or []) if isinstance(line, dict)]
     customer_lines = [line for line in lines if _customer_incentive_line(line)]
     if view == "customer":
@@ -158,12 +310,60 @@ def _serialize_incentive_for_actor(
         # the dedicated customer-incentives endpoint.
         for field in CUSTOMER_INCENTIVE_SNAPSHOT_FIELDS:
             result.pop(field, None)
-
-    visible_total = money(sum(money(line.get("incentive_amount")) for line in result["incentive_lines"]))
-    result["gross_incentive_amount"] = visible_total
-    result["net_payable_incentive"] = max(0.0, visible_total - money(result.get("credit_note_deduction")))
-    result["paid_amount"] = min(money(result.get("paid_amount")), result["net_payable_incentive"])
+    common_line_fields = {
+        "oc_line_id", "source_oc_line_id", "product_id", "product_name", "category_id", "category_name", "product_amount",
+        "product_amount_decimal", "incentive_rate_snapshot", "incentive_rate_decimal", "incentive_amount", "incentive_amount_decimal",
+        "incentive_unrounded_amount_decimal", "incentive_currency_snapshot", "incentive_base_source", "incentive_calculated_at",
+        "calculation_engine_version", "configuration_version_snapshot", "configuration_updated_at_snapshot", "incentive_eligible_snapshot",
+        "incentive_config_status", "incentive_config_source", "incentive_rule_id", "maximum_rate_snapshot", "incentive_base_type_snapshot",
+        "effective_from_snapshot", "effective_to_snapshot", "allocation_type", "recipient_user_id", "recipient_role", "recipient_type", "incentive_rounding_snapshot",
+    }
+    if view == "customer":
+        common_line_fields |= {"customer_id", "customer_name_snapshot", "customer_type_snapshot", "bearer_name_snapshot", "designation_snapshot", "bearer_designation_snapshot"}
+        for field in (*CUSTOMER_INCENTIVE_SNAPSHOT_FIELDS, "customer_type_snapshot", "bearer_name_snapshot", "bearer_designation_snapshot"):
+            if field in row and _customer_incentive_visibility(actor):
+                result[field] = row[field]
+    safe_lines = []
+    for line in result["incentive_lines"]:
+        clean = {key: line[key] for key in common_line_fields if key in line}
+        person = line.get("recipient_snapshot") or {}
+        clean["recipient_snapshot"] = {key: person[key] for key in ("_id", "name", "email", "role_id") if key in person}
+        safe_lines.append(clean)
+    result["incentive_lines"] = safe_lines
+    # Recipient-level legacy paid/deduction attribution is not available. Never
+    # copy an unscoped parent payment total into a scoped recipient response.
+    result.update(paid_amount=None, credit_note_deduction=None, remaining_amount=None,
+                  financial_totals_scope="VISIBLE_ACCRUALS_ONLY")
+    _visible_accrual_totals(result)
+    if view == "internal" and len(safe_lines) == len([line for line in lines if not _customer_incentive_line(line)]):
+        # Preserve supported full-internal legacy fields only when no hidden
+        # recipient contributes to them. Customer views never inherit these.
+        for field in ("paid_amount", "credit_note_deduction", "remaining_amount"):
+            if row.get(field) is not None:
+                result[field] = row[field]
+        if result.get("credit_note_deduction") is not None:
+            result["net_payable_incentive"] = max(0.0, money(result["gross_incentive_amount"] - money(result["credit_note_deduction"])))
+    if row.get("commission_ledger_version") != 1:
+        from app.finance.review import historical_review
+        result.update(historical_review({**row, "incentive_lines": safe_lines}))
+        result.update(paid_amount=None, credit_note_deduction=None, remaining_amount=None,
+            net_payable_incentive=None)
     return result
+
+
+def _visible_accrual_totals(result):
+    from app.finance.calculation import decimal_value, rounded, sum_amounts
+    lines = result.get("incentive_lines") or []
+    total = rounded(sum_amounts(decimal_value(line.get("incentive_amount_decimal", line.get("incentive_amount", 0)), "Visible commission") for line in lines))
+    result.update(gross_incentive_amount=float(total), net_payable_incentive=float(total))
+    if (lines and all(isinstance(line.get("incentive_amount_decimal"), str) for line in lines)) or (not lines and result.get("commission_ledger_version") == 1):
+        result["gross_incentive_amount_decimal"] = str(total)
+    else:
+        result.pop("gross_incentive_amount_decimal", None)
+    rates = {line.get("incentive_rate_snapshot") for line in lines}
+    result["incentive_percentage_snapshot"] = next(iter(rates)) if len(rates) == 1 else None
+    if result.get("commission_ledger_version") != 1:
+        result["net_payable_incentive"] = None
 
 
 def _internal_allocation_views(row: dict, actor: dict | None = None) -> list[dict]:
@@ -194,8 +394,9 @@ def _internal_allocation_views(row: dict, actor: dict | None = None) -> list[dic
             "incentive_percentage_snapshot": next(iter(rates)) if len(rates) == 1 else None,
             "gross_incentive_amount": total,
             "net_payable_incentive": total,
-            "paid_amount": min(money(scoped.get("paid_amount")), total),
+            "paid_amount": None,
         }
+        _visible_accrual_totals(view)
         views.append(view)
     return views
 
@@ -342,6 +543,8 @@ def _can_view_incentive(row: dict, user: dict | None = None) -> bool:
     actor = user or current_user() or {}
     if not actor:
         return False
+    if actor.get("role_id") not in {"superadmin", "admin", "user", "manager", "manager_sales_admin"}:
+        return False
     if str(actor.get("role_id") or "") == "superadmin":
         return True
     actor_id = _user_id(actor)
@@ -431,15 +634,17 @@ def _confirmed_payment_total(order_id: str) -> float:
 
 
 def _payment_rollup(order: dict, payments: list[dict], current_id: str) -> dict:
-    rollup = payment_rollup(order, payments)
-    previous_confirmed = money(sum(
-        payment_amount(row)
+    from app.finance.calculation import sum_amounts
+    rollup = payment_read_summary(order, payments, strict_currency=True)
+    previous_confirmed = sum_amounts(
+        receipt_eur(row, strict_currency=True)
         for row in payments
         if str(row.get("_id") or "") != current_id and is_confirmed_payment(row)
-    ))
+    ) if not rollup["payment_review"] else None
     return {
         **rollup,
-        "previous_paid": previous_confirmed,
+        "previous_paid": float(previous_confirmed) if previous_confirmed is not None else None,
+        "previous_paid_decimal": str(previous_confirmed) if previous_confirmed is not None else None,
         "total_paid": rollup["confirmed_received"],
         # Compatibility field for older clients; it now represents invoice
         # state and never replaces the payment workflow status.
@@ -467,6 +672,17 @@ def _enrich_payment_rows(rows: list[dict]) -> list[dict]:
         row = _payment_list_row(payment)
         row.update(_payment_rollup(order, payment_cache[order_id], str(payment.get("_id") or "")))
         row["workflow_status"] = str(payment.get("status") or "")
+        reasons = []
+        try:
+            receipt_eur(payment, strict_currency=True)
+        except PublicationError:
+            reasons.append("RECEIPT_CURRENCY_OR_AMOUNT_UNVERIFIED")
+        if row["workflow_status"].upper() == "PAID":
+            reasons.append("HISTORICAL_PAYMENT_AMBIGUOUS")
+        if row.get("payment_review"):
+            reasons.append("INVOICE_OR_RECEIPT_REVIEW_REQUIRED")
+        row.update(review_status="REVIEW_REQUIRED" if reasons else "RECORDED_RECEIPT",
+            review_reasons=reasons, payment_evidence="UNVERIFIED" if reasons else "CONFIRMED_RECEIPT" if is_confirmed_payment(payment) else "NOT_CONFIRMATION_EVIDENCE")
         enriched.append(row)
     return enriched
 
@@ -503,6 +719,7 @@ def _payment_summary(rows: list[dict], actor: dict) -> dict:
     }
     outstanding = 0.0
     customer_credit = 0.0
+    review_required = False
     for invoice in invoices_by_id.values():
         invoice_id = str(invoice.get("_id") or "")
         linked_rows, _ = store.list(
@@ -510,15 +727,25 @@ def _payment_summary(rows: list[dict], actor: dict) -> dict:
             {"$or": [{"order_id": invoice_id}, {"oc_id": invoice_id}]},
             limit=100_000,
         )
-        rollup = payment_rollup(invoice, linked_rows)
+        rollup = payment_read_summary(invoice, linked_rows, strict_currency=True)
+        if rollup["payment_review"]:
+            review_required = True
+            continue
         outstanding += money(rollup.get("remaining_balance"))
         customer_credit += money(rollup.get("customer_credit"))
+    try:
+        confirmed_total = money(sum(receipt_eur(row, strict_currency=True) for row in confirmed))
+    except PublicationError:
+        confirmed_total = None
+        review_required = True
     return {
         "total_payments": len(rows),
-        "confirmed_received": money(sum(money(row.get("amount")) for row in confirmed)),
+        "confirmed_received": confirmed_total,
+        "review_required": review_required,
+        "balance_basis": "CONFIRMED_RECEIPTS_ONLY",
         "awaiting_confirmation": len(awaiting),
-        "outstanding": money(outstanding),
-        "customer_credit": money(customer_credit),
+        "outstanding": None if review_required else money(outstanding),
+        "customer_credit": None if review_required else money(customer_credit),
         "invoice_count": len(invoices_by_id),
         "currency": "EUR",
     }
@@ -696,6 +923,7 @@ def payment_proof(payment_id: str):
 
 @bp.post("/payments")
 @login_required
+@atomic_request
 def create_payment():
     payload = request.get_json(silent=True) or {}
     order_id = str(payload.get("order_id") or payload.get("oc_id") or "").strip()
@@ -714,7 +942,9 @@ def create_payment():
             return failure("Please correct the payment details", status=422, error="invalid_payment_fields", details={"fields": errors})
     if not _can_record_payment(order, user):
         return failure("Payment access denied", status=403)
-    amount = money(payload.get("payment_amount", payload.get("amount")))
+    require_receipt_source_live(_store(), order_id)
+    exact_amount = receipt_eur({"amount": payload.get("payment_amount", payload.get("amount")), "currency": payload.get("currency", "EUR")}, strict_currency=True)
+    amount = float(exact_amount)
     payment_date = _parse_date(payload.get("payment_date"))
     if amount <= 0 or payment_date is None:
         return failure("Payment amount and date are required", status=422, error="invalid_payment")
@@ -744,6 +974,7 @@ def create_payment():
         "order_id": order_id, "oc_id": order_id, "quotation_id": order.get("quotation_id"),
         "customer_id": customer_id, "customer_snapshot": order.get("customer_snapshot") or order.get("customer_company_snapshot") or {},
         "amount": amount, "payment_amount": amount, "currency": "EUR", "payment_date": payment_date,
+        "amount_decimal": str(exact_amount), "payment_amount_decimal": str(exact_amount),
         "bank_name": str(payload.get("bank_name") or "").strip()[:160], "bank_account": str(payload.get("bank_account") or "").strip()[:160],
         "utr": str(payload.get("utr") or payload.get("transaction_reference") or "").strip()[:160],
         "payment_mode": str(payload.get("payment_mode") or "").strip()[:80], "reference_number": str(payload.get("reference_number") or "").strip()[:160],
@@ -762,6 +993,7 @@ def create_payment():
 
 @bp.patch("/payments/<payment_id>")
 @login_required
+@atomic_request
 def update_payment(payment_id: str):
     """Update an unconfirmed payment and return it to the submission queue."""
     store = _store()
@@ -773,9 +1005,12 @@ def update_payment(payment_id: str):
         return failure("Payment access denied", status=403)
     if not _can_create_payment():
         return failure("Payment editing is not permitted", status=403, error="payment_edit_forbidden")
+    require_receipt_source_live(store, str(payment_order["_id"]))
     if payment.get("financial_locked") or payment.get("status") == "CONFIRMED":
         return failure("Confirmed financial records are locked", status=423, error="financial_record_locked")
     payload = request.get_json(silent=True) or {}
+    if "currency" in payload and payload["currency"] != "EUR":
+        return failure("Receipt currency must remain EUR; no verified foreign-receipt conversion policy exists", status=422, error="RECEIPT_CURRENCY_OR_AMOUNT_INVALID")
     if payload.get("workflow") == "banking":
         order_customer_id = _order_customer_id(payment_order)
         errors = _validate_banking_payload({**payment, **payload, "customer_id": payload.get("customer_id") or order_customer_id, "order_id": payment_order.get("_id")})
@@ -785,11 +1020,13 @@ def update_payment(payment_id: str):
             return failure("Please correct the payment details", status=422, error="invalid_payment_fields", details={"fields": errors})
     changes: dict[str, object] = {}
     if "amount" in payload or "payment_amount" in payload:
-        amount = money(payload.get("payment_amount", payload.get("amount")))
+        exact_amount = receipt_eur({"amount": payload.get("payment_amount", payload.get("amount")), "currency": payload.get("currency", payment.get("currency", "EUR"))}, strict_currency=True)
+        amount = float(exact_amount)
         if amount <= 0:
             return failure("Payment amount must be greater than zero", status=422, error="invalid_payment")
         changes["amount"] = amount
         changes["payment_amount"] = amount
+        changes.update(amount_decimal=str(exact_amount), payment_amount_decimal=str(exact_amount))
     if "payment_date" in payload:
         payment_date = _parse_date(payload.get("payment_date"))
         if payment_date is None:
@@ -837,6 +1074,7 @@ def update_payment(payment_id: str):
 
 @bp.post("/payments/<payment_id>/submit")
 @login_required
+@atomic_request
 def submit_payment(payment_id: str):
     if not _can_create_payment():
         return failure("Payment submission is not permitted", status=403, error="payment_submit_forbidden")
@@ -846,6 +1084,7 @@ def submit_payment(payment_id: str):
     payment_order = _order(str(payment.get("order_id") or payment.get("oc_id") or ""))
     if not payment_order or not _can_record_payment(payment_order):
         return failure("Payment access denied", status=403)
+    require_receipt_source_live(_store(), str(payment_order["_id"]))
     if payment.get("financial_locked") and not _superadmin():
         return failure("Confirmed financial records are locked", status=423, error="financial_record_locked")
     if payment.get("status") == PAYMENT_STATUS_AWAITING:
@@ -868,39 +1107,21 @@ def confirm_payment(payment_id: str):
     payment = store.find_one("payments", {"_id": payment_id})
     if not payment:
         return failure("Payment not found", status=404)
-    # Confirmation is a separate privileged step.  A merely entered payment
-    # must first be submitted into the Superadmin review queue.
-    if payment.get("status") not in {PAYMENT_STATUS_AWAITING, "AWAITING BANK CONFIRMATION"}:
-        return failure("Payment is not awaiting confirmation", status=409)
-    confirmed_at = utcnow()
     actor = current_user() or {}
-    row = store.update_one("payments", {"_id": payment_id}, {"status": PAYMENT_STATUS_CONFIRMED, "confirmed_by_user_id": actor.get("_id"), "confirmed_at": confirmed_at, "financial_locked": True, "audit": [*payment.get("audit", []), {"action": "confirmed", "by": actor.get("_id"), "at": confirmed_at}]})
-    incentive = activate_incentive(store, str(payment.get("order_id")), confirmed_at)
-    if incentive:
-        audit("incentive.activated", "incentive", str(incentive.get("_id")), {"order_id": payment.get("order_id"), "payment_id": payment_id})
-    order_id = str(payment.get("order_id") or payment.get("oc_id") or "")
-    order = sync_order_payment_state(store, order_id) or _order(order_id) or {}
+    try:
+        outcome = confirm_receipt(store, payment_id, actor)
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+    row, order, incentive = outcome["payment"], outcome["order"], outcome["incentive"]
+    from app.finance.effects import attempt_job
+    attempt_job(current_app._get_current_object(), f"receipt_notification:payment-confirmed:{payment_id}:1")
     row = _enrich_payment_rows([row])[0]
-    recipients = _payment_recipients(order, payment)
-    email_result = None
-    if recipients:
-        try:
-            email_result = current_app.extensions["email_service"].send(
-                purpose="order", to=recipients,
-                subject=f"Payment confirmation {order.get('order_number', order.get('_id', ''))} - Moneda Technologies",
-                html=f"<p>Payment of <strong>EUR {money(payment.get('amount')):.2f}</strong> has been confirmed for Order Confirmation <strong>{escape(str(order.get('order_number') or order.get('_id') or ''))}</strong>.</p><p>Payment date: {escape(str(payment.get('payment_date') or ''))}<br>UTR/reference: {escape(str(payment.get('utr') or payment.get('reference_number') or 'Not provided'))}</p>",
-                cc=_configured_payment_cc_bcc(order)[0], bcc=_configured_payment_cc_bcc(order)[1],
-                customer_facing=True, request_id=f"payment-confirmed-{payment_id}",
-            )
-        except Exception:
-            current_app.logger.exception("payment confirmation email failed payment_id=%s", payment_id)
-    store.insert_one("email_logs", {"payment_id": payment_id, "order_id": payment.get("order_id"), "message_type": "payment_confirmation", "status": "sent" if email_result else "not_sent", "created_at": utcnow()})
-    audit("payment.confirm", "payment", payment_id, {"order_id": payment.get("order_id"), "incentive_id": incentive.get("_id") if incentive else None})
-    return success({"payment": row, "order": order, "incentive": incentive}, "Payment confirmed")
+    return success({"payment": row, "order": order, "incentive": incentive}, "Payment already confirmed" if outcome["repeated"] else "Payment confirmed")
 
 
 @bp.post("/payments/<payment_id>/reject")
 @login_required
+@atomic_request
 def reject_payment(payment_id: str):
     if not _superadmin():
         return failure("Only a Superadmin can reject a payment", status=403, error="superadmin_required")
@@ -923,6 +1144,7 @@ def reject_payment(payment_id: str):
 
 @bp.post("/payments/<payment_id>/void")
 @login_required
+@atomic_request
 def void_payment(payment_id: str):
     """Void a payment without destroying its financial/audit history."""
     actor = current_user() or {}
@@ -939,6 +1161,16 @@ def void_payment(payment_id: str):
         return success(_enrich_payment_rows([payment])[0], "Payment already voided")
     if status == PAYMENT_STATUS_DELETED:
         return failure("Deleted payments cannot be voided", status=409, error="payment_deleted")
+    source, final = source_order(store, str(payment.get("order_id") or payment.get("oc_id") or ""))
+    references = {str(row["_id"]) for row in (source, final) if row}
+    if source and source.get("final_oc_id"):
+        references.add(str(source["final_oc_id"]))
+    linked = store.list("incentives", {"$or": [{key: value} for key in ("order_id", "oc_id") for value in references]}, limit=100_000)[0]
+    if status == PAYMENT_STATUS_CONFIRMED and any(row.get("incentive_activation_date") or row.get("payment_confirmation_date") or money(row.get("paid_amount")) > 0 for row in linked):
+        if any(row.get("commission_ledger_version") != 1 for row in linked):
+            return failure("This receipt backs a legacy commission requiring explicit review.", status=409, error="COMMISSION_ADJUSTMENT_REQUIRED")
+        from app.finance.settlements import require_reversed
+        require_reversed(store, linked)
     reason = str((request.get_json(silent=True) or {}).get("reason") or "").strip()[:500]
     if not reason:
         return failure("A reason is required to void a payment", status=422, error="void_reason_required")
@@ -950,13 +1182,14 @@ def void_payment(payment_id: str):
     }) or payment
     order_id = str(payment.get("order_id") or payment.get("oc_id") or "")
     if order_id:
-        sync_order_payment_state(store, order_id)
+        sync_order_payment_state(store, order_id, allow_unverified_cleanup=True)
     audit("payment.void", "payment", payment_id, {"order_id": order_id, "reason": reason, "previous_status": payment.get("status")})
     return success(_enrich_payment_rows([updated])[0], "Payment voided")
 
 
 @bp.delete("/payments/<payment_id>")
 @login_required
+@atomic_request
 def delete_payment(payment_id: str):
     """Soft-delete a payment only after it has been voided."""
     actor = current_user() or {}
@@ -981,7 +1214,7 @@ def delete_payment(payment_id: str):
     }) or payment
     order_id = str(payment.get("order_id") or payment.get("oc_id") or "")
     if order_id:
-        sync_order_payment_state(store, order_id)
+        sync_order_payment_state(store, order_id, allow_unverified_cleanup=True)
     audit("payment.delete", "payment", payment_id, {"order_id": order_id, "reason": reason})
     return success({"_id": updated.get("_id"), "status": PAYMENT_STATUS_DELETED}, "Payment deleted")
 
@@ -991,6 +1224,8 @@ def delete_payment(payment_id: str):
 def list_incentives():
     store = _store()
     user = current_user() or {}
+    if user.get("role_id") not in {"superadmin", "admin", "user", "manager", "manager_sales_admin"}:
+        return failure("Incentive access denied", status=403)
     has_permission = "incentives.view" in user.get("permissions", []) or "incentives.manage" in user.get("permissions", [])
     if not has_permission and str(user.get("role_id") or "") not in {"admin", "superadmin", "user", "manager", "manager_sales_admin"}:
         return failure("You do not have permission to view incentives", status=403)
@@ -1041,20 +1276,26 @@ def list_incentives():
     payment_filter = str(request.args.get("payment_status") or "").strip().casefold()
     product_filter = str(request.args.get("product_id") or "").strip()
     category_filter = str(request.args.get("category_id") or request.args.get("category") or "").strip().casefold()
-    from_date = _parse_date(request.args.get("from_date"), required=False) if request.args.get("from_date") else None
-    to_date = _parse_date(request.args.get("to_date"), required=False) if request.args.get("to_date") else None
+    from app.finance.dates import finance_date
+    from_date = finance_date(request.args.get("from_date"))
+    to_date = finance_date(request.args.get("to_date"))
+    if any(key in request.args and value is None for key, value in (("from_date", from_date), ("to_date", to_date))):
+        return failure("Date filters must be valid ISO dates or timestamps", status=422, error="INVALID_INCENTIVE_DATE_FILTER")
     if to_date:
         # Date inputs are inclusive from the user's perspective.
         from datetime import timedelta
-        to_date = to_date + timedelta(days=1)
+        try:
+            to_date = to_date + timedelta(days=1)
+        except OverflowError:
+            return failure("Date filter exceeds supported range", status=422, error="INVALID_INCENTIVE_DATE_FILTER")
     filtered: list[dict] = []
     for index, row in enumerate(rows):
-        refreshed = recompute_incentive_totals(store, str(row["_id"]))
+        if not global_scope and not _can_view_incentive(row, user):
+            continue
+        refreshed = read_incentive_totals(store, str(row["_id"]))
         if refreshed:
             rows[index] = refreshed
         row = rows[index]
-        if not global_scope and not _can_view_incentive(row, user):
-            continue
         order = _incentive_order(row) or {}
         if not order or str(order.get("status") or "").casefold() == "deleted":
             # A transaction-linked incentive is not an independent payable
@@ -1065,6 +1306,7 @@ def list_incentives():
         if not row.get("salesperson_snapshot"):
             row["salesperson_snapshot"] = order.get("salesperson_snapshot") or {}
         row["order_number"] = row.get("order_number") or order.get("order_number")
+        row = _serialize_incentive_for_actor(row, user, view="internal")
         transaction_id = incentive_transaction_id(row)
         payments, _ = store.list(
             "payments",
@@ -1098,13 +1340,16 @@ def list_incentives():
             continue
         if payment_filter and payment_filter not in {payment_status.casefold(), "confirmed" if payment_status == "Paid" else "pending", "unpaid" if payment_status != "Paid" else ""}:
             continue
-        created_at = row.get("created_at")
+        created_at = finance_date(row.get("created_at"))
         if from_date and (not created_at or created_at < from_date):
             continue
         if to_date and (not created_at or created_at >= to_date):
             continue
         allocation_views = _internal_allocation_views(row, user)
         for allocation in allocation_views:
+            requested_recipient = request.args.get("recipient_user_id") or request.args.get("recipient_id")
+            if requested_recipient and allocation.get("recipient_user_id") != requested_recipient:
+                continue
             lines = list(allocation.get("incentive_lines") or [])
             if product_filter:
                 lines = [line for line in lines if str(line.get("product_id") or "") == product_filter]
@@ -1122,8 +1367,7 @@ def list_incentives():
             if not lines:
                 continue
             allocation["incentive_lines"] = lines
-            allocation["gross_incentive_amount"] = money(sum(money(line.get("incentive_amount")) for line in lines))
-            allocation["net_payable_incentive"] = allocation["gross_incentive_amount"]
+            _visible_accrual_totals(allocation)
             rates = {float(line.get("incentive_rate_snapshot") or 0) for line in lines}
             allocation["incentive_percentage_snapshot"] = next(iter(rates)) if len(rates) == 1 else None
             filtered.append(allocation)
@@ -1150,6 +1394,8 @@ def list_customer_incentives():
         customer_id = str(row.get("customer_id") or lines[0].get("customer_id") or "")
         if not global_scope and customer_id not in allowed_ids:
             continue
+        if not _can_view_incentive(row, actor):
+            continue
         order = _incentive_order(row) or {}
         if not order or str(order.get("status") or "").casefold() == "deleted":
             continue
@@ -1160,7 +1406,7 @@ def list_customer_incentives():
         )).casefold()
         if search and search not in haystack:
             continue
-        result.append(_serialize_incentive_for_actor(row, actor, view="customer"))
+        result.append(_serialize_incentive_for_actor(read_incentive_totals(store, str(row["_id"])) or row, actor, view="customer"))
     return success({"items": result, "total": len(result)})
 
 
@@ -1194,10 +1440,12 @@ def get_customer_incentive(incentive_id: str):
         customer_id = str(row.get("customer_id") or (customer_lines[0].get("customer_id") if customer_lines else "") or "")
         if customer_id not in set(customer_access_ids_for_user(str(actor.get("_id") or ""))):
             return failure("Customer incentive access denied", status=403)
+    if not _can_view_incentive(row, actor):
+        return failure("Customer incentive access denied", status=403)
     order = _incentive_order(row) or {}
     if not order or str(order.get("status") or "").casefold() == "deleted":
         return failure("The originating Order Confirmation no longer exists", status=410, error="INCENTIVE_TRANSACTION_DELETED")
-    return success(_serialize_incentive_for_actor(recompute_incentive_totals(store, incentive_id) or row, actor, view="customer"))
+    return success(_serialize_incentive_for_actor(read_incentive_totals(store, incentive_id) or row, actor, view="customer"))
 
 
 @bp.get("/incentives/<incentive_id>")
@@ -1213,33 +1461,11 @@ def get_incentive(incentive_id: str):
     order = _incentive_order(row)
     if not order or str(order.get("status") or "").casefold() == "deleted":
         return failure("The originating Order Confirmation no longer exists", status=410, error="INCENTIVE_TRANSACTION_DELETED")
-    snapshot = recompute_incentive_totals(store, incentive_id) or row
+    snapshot = read_incentive_totals(store, incentive_id) or row
     result = _serialize_incentive_for_actor(snapshot, user, view="internal")
     # Internal and customer allocations are kept separate in the response so
     # the UI can expose only the recipient tabs the actor is authorized to see.
-    if _customer_incentive_visibility(user):
-        result["customer_incentive_lines"] = [
-            line for line in (snapshot.get("incentive_lines") or [])
-            if isinstance(line, dict) and _customer_incentive_line(line)
-        ]
-    else:
-        result["customer_incentive_lines"] = []
-    visible_lines = [
-        line for line in (result.get("incentive_lines") or [])
-        if isinstance(line, dict)
-    ] + [
-        line for line in (result.get("customer_incentive_lines") or [])
-        if isinstance(line, dict)
-    ]
-    payment_status = result.get("payment_status") or order.get("payment_status") or "Pending Payment"
-    allocations = _allocation_snapshot_views(
-        visible_lines,
-        status=result.get("status") or "PENDING PAYMENT",
-        payment_status=payment_status,
-    )
-    result["allocations"] = allocations
-    result["total_incentive"] = money(sum(money(allocation.get("amount")) for allocation in allocations))
-    requested_recipient = str(request.args.get("recipient_user_id") or "")
+    requested_recipient = str(request.args.get("recipient_user_id") or request.args.get("recipient_id") or "")
     requested_allocation = str(request.args.get("allocation_type") or "")
     if requested_recipient:
         result["incentive_lines"] = [
@@ -1257,13 +1483,21 @@ def get_incentive(incentive_id: str):
             "recipient_snapshot": first.get("recipient_snapshot") or {},
             "allocation_type": first.get("allocation_type") or "creator",
         })
-        result["gross_incentive_amount"] = money(sum(money(line.get("incentive_amount")) for line in result["incentive_lines"]))
-        result["net_payable_incentive"] = result["gross_incentive_amount"]
+        result.update(paid_amount=None, credit_note_deduction=None, remaining_amount=None)
+        _visible_accrual_totals(result)
+    result["customer_incentive_lines"] = (_serialize_incentive_for_actor(snapshot, user, view="customer")["incentive_lines"]
+        if _customer_incentive_visibility(user) and not requested_recipient else [])
+    visible_lines = result["incentive_lines"] + result["customer_incentive_lines"]
+    if not visible_lines and user.get("role_id") != "superadmin":
+        return failure("No authorized recipient allocations", status=403)
+    result["allocations"] = _allocation_snapshot_views(visible_lines, status=result.get("status"), payment_status=result.get("payment_status") or "Pending Payment")
+    result["total_incentive"] = money(sum(money(allocation.get("amount")) for allocation in result["allocations"]))
     return success(result)
 
 
 @bp.delete("/incentives/<incentive_id>")
 @permission_required("incentives.delete")
+@atomic_request
 def cancel_incentive(incentive_id: str):
     """Soft-cancel an unpaid incentive while retaining its audit snapshot."""
     store = _store()
@@ -1273,6 +1507,8 @@ def cancel_incentive(incentive_id: str):
     actor = current_user() or {}
     if not _can_view_incentive(row, actor):
         return failure("Incentive access denied", status=403)
+    from app.finance.settlements import require_reversed
+    require_reversed(store, [row])
     status = str(row.get("status") or "").upper()
     paid_amount = money(row.get("paid_amount"))
     allocations, _ = store.list("incentive_allocations", {"incentive_id": incentive_id}, limit=100_000)
@@ -1330,21 +1566,13 @@ def cancel_incentive(incentive_id: str):
 def pay_incentive(incentive_id: str):
     if not _superadmin():
         return failure("Only a Superadmin can mark incentives paid", status=403, error="superadmin_required")
-    store = _store()
-    incentive = store.find_one("incentives", {"_id": incentive_id})
-    if not incentive:
-        return failure("Incentive not found", status=404)
-    amount = money((request.get_json(silent=True) or {}).get("paid_amount", incentive.get("net_payable_incentive", 0)))
-    if amount < 0:
-        return failure("Paid amount cannot be negative", status=422)
-    row = store.update_one("incentives", {"_id": incentive_id}, {"paid_amount": amount, "paid_at": utcnow(), "paid_by_user_id": (current_user() or {}).get("_id")})
-    row = recompute_incentive_totals(store, incentive_id) or row
-    audit("incentive.pay", "incentive", incentive_id, {"paid_amount": amount})
-    return success(row, "Incentive payment recorded")
+    return failure("Parent-only payouts are disabled. Use recipient settlement approval and payment recording.",
+                   status=409, error="LEGACY_PAYOUT_DISABLED")
 
 
 @bp.post("/incentives/<incentive_id>/confirm-payment")
 @login_required
+@atomic_request
 def confirm_incentive_payment(incentive_id: str):
     """Activate an incentive for an already bank-confirmed payment.
 
@@ -1357,19 +1585,27 @@ def confirm_incentive_payment(incentive_id: str):
     incentive = store.find_one("incentives", {"_id": incentive_id})
     if not incentive:
         return failure("Incentive not found", status=404)
+    if str(incentive.get("status") or "").upper() == "CANCELLED":
+        return failure("Cancelled commission requires an explicit adjustment workflow", status=409, error="COMMISSION_ADJUSTMENT_REQUIRED")
     if incentive.get("payment_confirmation_date"):
         return success(recompute_incentive_totals(store, incentive_id) or incentive, "Payment already confirmed")
     payload = request.get_json(silent=True) or {}
     payment_id = str(payload.get("payment_id") or "").strip()
     payment = store.find_one("payments", {"_id": payment_id}) if payment_id else None
-    if not payment or str(payment.get("order_id") or "") != str(incentive.get("order_id") or ""):
+    incentive_source, incentive_final = source_order(store, str(incentive.get("order_id") or incentive.get("oc_id") or ""))
+    payment_source, payment_final = source_order(store, str((payment or {}).get("order_id") or (payment or {}).get("oc_id") or ""))
+    incentive_source = incentive_source or incentive_final
+    payment_source = payment_source or payment_final
+    if not payment or not incentive_source or not payment_source or incentive_source["_id"] != payment_source["_id"]:
         return failure("Confirm the related customer payment first", status=409, error="payment_confirmation_required")
     if str(payment.get("status") or "").upper() != "CONFIRMED":
         return failure("Confirm the related customer payment first", status=409, error="payment_confirmation_required")
     confirmed_at = payment.get("confirmed_at") or utcnow()
-    activated = activate_incentive(store, str(incentive.get("order_id")), confirmed_at)
+    activated = activate_incentive(store, str(incentive.get("order_id") or incentive.get("oc_id") or ""), confirmed_at)
     if not activated:
         return failure("Order Confirmation not found", status=404)
+    if not activated.get("payment_confirmation_date") and str(activated.get("status") or "").upper() != "PAID":
+        return failure("A positive, verified related receipt is required", status=409, error="payment_confirmation_required")
     row = store.update_one("incentives", {"_id": incentive_id}, {
         "payment_reference": str(payload.get("payment_reference") or payload.get("reference") or payment.get("utr") or payment.get("reference_number") or "").strip()[:160] or None,
         "payment_confirmed_by_user_id": (current_user() or {}).get("_id"),
@@ -1423,6 +1659,9 @@ def create_credit_note():
     incentive = _store().find_one("incentives", {"order_id": order_id})
     if not incentive:
         return failure("No incentive exists for this Order Confirmation", status=409)
+    if incentive.get("commission_ledger_version") == 1:
+        return failure("Use explicit recipient-linked commission reversals; a Credit Note cannot infer refund allocations.",
+                       status=409, error="LINKED_REVERSAL_REQUIRED")
     incentive_lines = incentive.get("incentive_lines") or []
     requested_lines = payload.get("lines")
     note_lines: list[dict] = []
@@ -1500,6 +1739,10 @@ def void_credit_note(credit_note_id: str):
     note = store.find_one("credit_notes", {"_id": credit_note_id})
     if not note:
         return failure("Credit Note not found", status=404)
+    linked_parent = store.find_one("incentives", {"order_id": note.get("order_id")})
+    if linked_parent and linked_parent.get("commission_ledger_version") == 1:
+        return failure("Managed commission corrections require explicit linked review; historical Credit Notes cannot rewrite ledger balances.",
+                       status=409, error="LINKED_REVERSAL_REQUIRED")
     if note.get("status") == "VOID":
         return success(note, "Credit Note already void")
     reason = str((request.get_json(silent=True) or {}).get("reason") or "").strip()

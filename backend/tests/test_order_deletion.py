@@ -8,8 +8,8 @@ from app.services.seed import ensure_business_logic_schema
 
 
 def _login_as(client, user_id: str) -> None:
-    with client.session_transaction() as session:
-        session["user_id"] = user_id
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(client.application, client, user_id)
 
 
 def _user(store, user_id: str, role_id: str) -> dict:
@@ -41,9 +41,13 @@ def test_superadmin_can_delete_oc_and_lower_roles_remain_denied(app, client):
     # A voided payment is retained for the audit path and no longer blocks OC
     # deletion. Active payment blocking is covered by the dedicated flow tests.
     payment = store.insert_one("payments", {"_id": "oc-delete-payment", "order_id": order["_id"], "status": "VOIDED", "amount": 100})
-    incentive = store.insert_one("incentives", {"_id": "oc-delete-incentive", "order_id": order["_id"], "status": "PENDING PAYMENT"})
+    held_order = store.insert_one("orders", {**order, "_id": "oc-held", "order_number": "MT-OC-HELD"})
+    incentive = store.insert_one("incentives", {"_id": "oc-delete-incentive", "order_id": held_order["_id"], "status": "PENDING PAYMENT"})
 
     _login_as(client, "user-demo-admin")
+    held = client.delete(f"/api/v1/orders/{held_order['_id']}", json={"reason": "Regression test"})
+    assert held.status_code == 409
+    assert store.find_one("orders", {"_id": held_order["_id"]})["status"] == "Pending"
     listed = client.get("/api/v1/orders")
     assert listed.status_code == 200
     dashboard_before_delete = client.get("/api/v1/dashboard")

@@ -2,6 +2,7 @@ import { cartApi, catalogApi, machineApi, orderApi, rateApi } from "../api";
 import { ApiError } from "../api/client";
 import { refreshIcons } from "../components/icons";
 import { openModal } from "../components/modal";
+import { openTds } from "../components/tds";
 import { pageScaffold } from "../components/page";
 import { toast } from "../components/toast";
 import { BLANKET_DIMENSION_ASSETS } from "../config/blanketDimensionAssets";
@@ -11,9 +12,9 @@ import type { CartItem, CatalogOption, Currency, PriceLine, Product } from "../t
 import { emptyState, escapeHtml, formatMoney, formatMoneyWithReference, skeleton } from "../utils/dom";
 
 const familyCopy: Record<string, { icon: string; label: string; detail: string }> = {
-  blankets: { icon: "rectangle-horizontal", label: "Printing Blankets", detail: "Select a blanket group, product, thickness, dimensions and format." },
+  blankets: { icon: "rectangle-horizontal", label: "Offset printing blankets", detail: "Select a blanket group, product, thickness, dimensions and format." },
   mpacks: { icon: "layers-3", label: "Underpacking", detail: "Configure thickness, press size and underpacking type." },
-  chemicals: { icon: "flask-conical", label: "Chemicals & Maintenance", detail: "Select a chemical and calculate complete container quantities." },
+  chemicals: { icon: "flask-conical", label: "Pressroom washing solution and fountain concentrates", detail: "Select a chemical and calculate complete container quantities." },
 };
 
 type ConfigValue = string | number | boolean;
@@ -516,6 +517,17 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
     ? `<small class="discount-limit-helper">Maximum discount: ${BLANKET_MAX_DISCOUNT_PERCENT.toFixed(1)}%</small>`
     : "";
   host.innerHTML = `<section class="inline-configurator ${structuredMpack ? "structured-machine-configurator" : ""}"><div class="selected-product"><span class="product-dialog-icon"><i data-lucide="${familyCopy[product.category_id]?.icon ?? "package"}"></i></span><div><span class="eyebrow">Art. ${escapeHtml(product.article_no ?? product.sku)}</span><h3>${escapeHtml(product.name)}</h3><p>${escapeHtml(product.description)}</p></div></div>${configured ? "" : `<div class="notice warning"><i data-lucide="clock-3"></i><div><strong>EUR price ${product.pricing_status === "on_request" ? "is on request" : "is pending"}</strong><p>An administrator must configure the master price before this product can be calculated.</p></div></div>`}<form class="stack-form configure-form"><div class="form-section"><div class="section-number">01</div><div><h4>Product Configuration</h4><p>Required fields are checked and priced by the Moneda API.</p></div></div>${configurationFields(product, initial)}<div class="form-section"><div class="section-number">02</div><div><h4>Commercial Details</h4><p>Discount is applied to the EUR master price; USD/INR are display references only.</p></div></div><div class="form-grid commercial-fields"><label>${quantityLabel}<input name="quantity" type="number" min="1" max="100000" value="${valueAttr(options.initial?.quantity ?? 1)}" required></label><label class="discount-field"><span>Discount</span><select name="discount_percent">${discountOptions(product, initialDiscount)}</select>${blanketDiscountHint}</label></div><aside class="live-price inline-price-summary panel" aria-live="polite">${structuredMpack ? mpackSummaryPlaceholder(product) : `<div class="live-price-placeholder"><i data-lucide="calculator"></i><h4>Pricing Summary</h4><p>Complete the required configuration to see the server-calculated amount.</p></div>`}</aside><div class="configurator-actions"><button class="button button-primary button-full" type="submit" disabled><i data-lucide="${options.mode === "edit" ? "save" : "shopping-cart"}"></i>${options.mode === "edit" ? "Save Changes" : "Add Configured Item to Cart"}</button><a class="button button-secondary button-full" href="/cart" data-route="/cart"><i data-lucide="shopping-cart"></i>View Cart</a></div></form></section>`;
+  if (product.tds?.url) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn secondary";
+    button.textContent = "View TDS";
+    button.addEventListener("click", () => {
+      openTds(product.name, product.tds!.url.replace(/^\/api/, ""));
+    });
+    host.querySelector(".selected-product")?.append(button);
+  }
+
   const form = host.querySelector<HTMLFormElement>(".configure-form")!;
   const blanketMachine = product.category_id === "blankets" ? form.querySelector<HTMLInputElement>("[data-blanket-machine]") : null;
   const machineIdInput = form.querySelector<HTMLInputElement>("[name=machine_id]");
@@ -795,7 +807,7 @@ function renderConfigurator(host: HTMLElement, product: Product, options: Config
       input.setAttribute("aria-expanded", String(!menu.hidden));
     };
     const select = (option: HTMLButtonElement) => {
-      input.value = option.dataset.label ?? ""; 
+      input.value = option.dataset.label ?? "";
       valueInput.value = option.dataset.value ?? "";
       if (combo.dataset.barField === "bar_1_id" && form.querySelector<HTMLInputElement>("[name=use_second_bar]")?.checked !== true) toggleBars();
       render(false);

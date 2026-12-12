@@ -91,11 +91,11 @@ const navGroups: NavGroup[] = [
     { id: "account-price-lists", label: "Price Lists", path: "/account/price-lists", icon: "files", permission: "account.view" },
   ] },
   { key: "incentives-admin", label: "Incentives", icon: "badge-euro", items: [
-    { id: "incentive-overview", label: "Incentive Overview", path: "/incentives/overview", icon: "badge-euro", permission: "incentives.view" },
-    { id: "incentive-rules", label: "Incentive Rules", path: "/incentives/rules", icon: "sliders-horizontal", permission: "incentives.manage" },
-    { id: "user-incentive", label: "User Incentive", path: "/incentives/user", icon: "users-round", permission: "incentives.view" },
+    { id: "incentive-overview", label: "Commission Overview", path: "/incentives/overview", icon: "badge-euro", permission: "incentives.view" },
+    { id: "incentive-rules", label: "Commission Rules", path: "/incentives/rules", icon: "sliders-horizontal", permission: "incentives.manage" },
+    { id: "user-incentive", label: "Allocations", path: "/incentives/allocations", icon: "users-round", permission: "incentives.view" },
     { id: "customer-incentive", label: "Customer Incentive", path: "/incentives/customer", icon: "building-2", permission: "incentives.view", roles: ["superadmin"] },
-    { id: "incentive-payouts", label: "Incentive Payouts", path: "/incentives/payouts", icon: "wallet-cards", permission: "incentives.manage" },
+    { id: "incentive-payouts", label: "Settlements", path: "/incentives/settlements", icon: "wallet-cards", permission: "incentives.view" },
   ] },
   { key: "reports", label: "Reports", icon: "chart-spline", items: [
     { id: "reports-page", label: "Reports", path: "/reports", icon: "chart-spline", permission: "reports.view" },

@@ -45,8 +45,8 @@ def _banking_payload(order: dict, customer_id: str, amount: float, *, payment_da
 
 
 def _login_as(client, user_id: str):
-    with client.session_transaction() as session:
-        session["user_id"] = user_id
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(client.application, client, user_id)
 
 
 def test_full_payment_does_not_pay_oc_until_superadmin_confirms(app, authenticated):

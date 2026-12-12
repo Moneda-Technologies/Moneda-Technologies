@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "gates": {
+    "mongodb_replica_set_acceptance": {"status": "PASS", "evidence": "moneda-commission-final-release-readiness-report.md"},
+    "trusted_target_and_restore": {"status": "NOT_VERIFIED", "evidence": null},
+    "database_compatible_rollback": {"status": "NOT_VERIFIED", "evidence": null}
+  }
+}

@@ -64,3 +64,15 @@ def authenticated(client):
     response = client.post("/api/companies/select", json={"company_id": "company-moneda-demo"})
     assert response.status_code == 200
     return client
+
+
+@pytest.fixture
+def sample_customers(app):
+    """Explicit customer records for tests of customer selection and scoping."""
+    for key, name, code in (("customer-demo-1", "Northstar Printworks", "NORTHSTAR"),
+                            ("customer-demo-2", "Orbit Packaging", "ORBIT")):
+        app.extensions["store"].insert_one("customers", {
+            "_id": key, "name": name, "company_name": name, "customer_code": code,
+            "active": True, "status": "active", "country_code": "IN",
+            "preferred_currency": "INR", "default_currency": "INR",
+        })

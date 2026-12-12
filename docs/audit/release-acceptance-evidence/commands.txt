@@ -1,0 +1,13 @@
+Execution date: 2026-12-11 Asia/Calcutta
+python backend/release_checks.py
+(cd frontend; node --test tests/*.test.mjs)
+(cd frontend; npm run build)
+python -m unittest discover -s scripts/tests -v
+C:/Program Files/Git/bin/bash.exe -n deploy.sh
+Python yaml.safe_load on both workflows; json.loads on release.compose.json; ast.parse on release.py and release_checks.py
+python <temporary acceptance directory>/mongo_acceptance.py
+GitHub read-only: gh api repos/Moneda-Technologies/Moneda-Technologies --jq .permissions
+GitHub read-only: gh api repos/Moneda-Technologies/Moneda-Technologies/environments
+GitHub production environment detail: HTTP 404
+Docker desktop-linux and default info: engine named pipes missing
+No GitHub settings changed. No production server or credentials accessed.

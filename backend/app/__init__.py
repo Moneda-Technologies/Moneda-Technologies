@@ -20,9 +20,9 @@ from app.exchange_rates.provider import FrankfurterProvider
 from app.exchange_rates.service import ExchangeRateService
 from app.extensions import limiter
 from app.finance.service import repair_payment_states
+from app.startup import StartupOperation, preflight_conversions, repair_startup_conversions
 from app.middleware.access import repair_customer_assignments
 from app.quotations.service import QuotationService
-from app.quotations.integrity import repair_stale_conversions
 from app.repositories.store import build_store
 from app.services.seed import ensure_business_logic_schema, seed, sync_blanket_catalog, sync_commercial_units, sync_machine_catalog, sync_underpacking_catalog
 from app.services.workdrive import WorkDriveService
@@ -63,6 +63,10 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
     elif config:
         app.config.from_object(config)
 
+    configured_provider = str(app.config.get("EMAIL_PROVIDER") or "zoho_mail_api").strip().lower()
+    if configured_provider != "zoho_mail_api":
+        raise RuntimeError("EMAIL_PROVIDER must be zoho_mail_api; SMTP fallback is not supported")
+
     from app.middleware.client_ip import TrustedProxyFix
     app.wsgi_app = TrustedProxyFix(app.wsgi_app, app.config)
 
@@ -81,9 +85,9 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         app.logger.error("MongoDB startup configuration failed: MONGODB_URI is missing while DEMO_MODE=false")
         raise RuntimeError("MONGODB_URI is required when DEMO_MODE is disabled")
     try:
-        store = build_store(app.config)
+        store = StartupOperation(app, "store_indexes").run(lambda: build_store(app.config))
     except RuntimeError as exc:
-        app.logger.error("database startup failed engine=%s database=%s reason=%s", intended_engine, app.config["MONGODB_DATABASE"], str(exc))
+        app.logger.error("database startup failed engine=%s database=%s error_class=%s", intended_engine, app.config["MONGODB_DATABASE"], type(exc).__name__)
         raise
     database_health = store.health()
     app.logger.info(
@@ -113,8 +117,8 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         app.logger.info("rate-limit storage backend=%s", rate_limit_backend)
     limiter.init_app(app)
     if app.config.get("AUTO_SEED") or app.config.get("TESTING"):
-        seed(store, Path(app.config["DATA_DIRECTORY"]), demo_mode=app.config["DEMO_MODE"])
-    business_logic_sync = ensure_business_logic_schema(store, Path(app.config["DATA_DIRECTORY"]))
+        StartupOperation(app, "seed").run(lambda: seed(store, Path(app.config["DATA_DIRECTORY"]), demo_mode=app.config["DEMO_MODE"]))
+    business_logic_sync = StartupOperation(app, "ensure_business_logic_schema").run(lambda: ensure_business_logic_schema(store, Path(app.config["DATA_DIRECTORY"])))
     if any(business_logic_sync.values()):
         app.logger.info(
             "business_logic_schema_sync users=%s customers=%s incentive_rules_added=%s pricing_config_added=%s",
@@ -125,9 +129,9 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
     # Underpacking catalog is source-owned and must not serve retired products
     # or stale pending MPack configuration. Reconcile that focused slice on
     # every startup so a deployment picks up the canonical data immediately.
-    blanket_sync = sync_blanket_catalog(store, Path(app.config["DATA_DIRECTORY"]))
-    underpacking_sync = sync_underpacking_catalog(store, Path(app.config["DATA_DIRECTORY"]))
-    machine_catalog_count = sync_machine_catalog(store, Path(app.config["DATA_DIRECTORY"]))
+    blanket_sync = StartupOperation(app, "sync_blanket_catalog").run(lambda: sync_blanket_catalog(store, Path(app.config["DATA_DIRECTORY"])))
+    underpacking_sync = StartupOperation(app, "sync_underpacking_catalog").run(lambda: sync_underpacking_catalog(store, Path(app.config["DATA_DIRECTORY"])))
+    machine_catalog_count = StartupOperation(app, "sync_machine_catalog").run(lambda: sync_machine_catalog(store, Path(app.config["DATA_DIRECTORY"])))
     app.logger.info(
         "catalog_products_active=%s catalog_blankets_active=%s catalog_underpacking_active=%s "
         "catalog_print_master_bl_active=%s catalog_print_master_gr_active=%s catalog_legacy_products_deactivated=%s",
@@ -138,7 +142,7 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         blanket_sync["deactivated"] + underpacking_sync["deactivated"],
     )
     app.logger.info("machine_catalog_sync loaded=%s", machine_catalog_count)
-    commercial_units_updated = sync_commercial_units(store)
+    commercial_units_updated = StartupOperation(app, "sync_commercial_units").run(lambda: sync_commercial_units(store))
     if underpacking_sync["deactivated"]:
         app.logger.info(
             "underpacking_catalog_sync deactivated=%s canonical_products=%s",
@@ -146,30 +150,31 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         )
     if commercial_units_updated:
         app.logger.info("commercial_unit_sync updated=%s", commercial_units_updated)
-    repaired_assignments = repair_customer_assignments(store)
+    repaired_assignments = StartupOperation(app, "repair_customer_assignments").run(lambda: repair_customer_assignments(store))
     if repaired_assignments:
         app.logger.info("customer_access_migration repaired=%s", repaired_assignments)
-    payment_repairs = repair_payment_states(store)
+    # Validate later commercial repair inputs before committing receipt repair.
+    StartupOperation(app, "quotation_preflight", mutating=False).run(lambda: preflight_conversions(store))
+    receipt_operation = StartupOperation(app, "receipt_repair")
+    payment_repairs = receipt_operation.run(lambda: repair_payment_states(store, progress=receipt_operation.progress))
     if payment_repairs["payments"] or payment_repairs["orders"]:
         app.logger.info(
             "payment_state_migration repaired_payments=%s synchronized_orders=%s",
             payment_repairs["payments"], payment_repairs["orders"],
         )
-    quotation_integrity = repair_stale_conversions(store)
+    quotation_operation = StartupOperation(app, "quotation_repair")
+    quotation_integrity = quotation_operation.run(lambda: repair_startup_conversions(store, progress=quotation_operation.progress))
     app.logger.info(
         "quotation_integrity_repair scanned=%s repaired=%s historical_skipped=%s archived_links_cleared=%s",
         quotation_integrity["scanned"], quotation_integrity["repaired"],
         quotation_integrity["historical_skipped"], quotation_integrity["archived_links_cleared"],
     )
-    configured_provider = str(app.config.get("EMAIL_PROVIDER") or "zoho_mail_api").strip().lower()
-    if configured_provider != "zoho_mail_api":
-        raise RuntimeError("EMAIL_PROVIDER must be zoho_mail_api; SMTP fallback is not supported")
     zoho_oauth = ZohoMailOAuth(app.config, store)
     email_provider = (
         RecordingEmailProvider() if app.config["DEMO_MODE"] or app.config["TESTING"]
         else ZohoMailApiProvider(app.config, store, oauth=zoho_oauth)
     )
-    email_status = zoho_oauth.status()
+    email_status = StartupOperation(app, "email_status").run(lambda: zoho_oauth.status())
     app.logger.info(
         "email startup provider=zoho_mail_api configuration=%s oauth=%s account=%s account_id=%s api_domain=%s",
         "VALID" if email_status["configured"] else "INVALID",
@@ -191,7 +196,6 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
     app.extensions["otp_service"] = OtpService(store, app.extensions["email_service"])
     app.extensions["quotation_service"] = QuotationService(store, exchange_service)
     from app.communication.security_outbox import initialize_security_email_worker
-    initialize_security_email_worker(app)
 
     @app.get("/health")
     def root_health():
@@ -211,7 +215,7 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         }, message, status=200 if status == "healthy" else 503)
 
     from app.devices.migration import initialize_device_limits
-    initialize_device_limits(store)
+    StartupOperation(app, "initialize_device_limits").run(lambda: initialize_device_limits(store))
 
     from app.admin.routes import bp as admin_bp
     from app.api.system import bp as system_bp
@@ -338,4 +342,7 @@ def create_app(config: type[Config] | dict[str, Any] | None = None) -> Flask:
         app.logger.exception("Unhandled request failure")
         return failure("An unexpected server error occurred", status=500)
 
+    from app.finance.effects import register_recovery_cli
+    register_recovery_cli(app)
+    StartupOperation(app, "optional_login_email_worker", required=False).run(lambda: initialize_security_email_worker(app))
     return app

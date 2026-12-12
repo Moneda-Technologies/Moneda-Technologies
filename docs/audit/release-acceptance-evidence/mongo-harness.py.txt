@@ -1,0 +1,123 @@
+import os,sys,time,json,subprocess,socket,zipfile
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+root=Path(__file__).parent
+sys.path[:0]=[str(Path.cwd()/"backend"),str(Path.cwd()/"backend/tests")]
+import dotenv
+dotenv.load_dotenv=lambda *a,**k:False
+os.environ["SECRET_KEY"]="disposable-acceptance-only"
+from pymongo import MongoClient
+from pymongo.errors import AutoReconnect
+from app.repositories.store import MongoStore,utcnow
+from app.finance.publication import atomic,publish_final,PublicationError
+from app.finance.settlements import approve,balances
+from app.finance.ledger import reconcile_ledger
+from test_commission_lifecycle import seed,receipt,prepare
+from test_commission_settlements import approval,payment,finish
+processes=[]; clients=[]
+def emit(name,**facts):print(json.dumps(dict(scenario=name,**facts),default=str),flush=True)
+def wait(fn,seconds=60):
+ end=time.monotonic()+seconds
+ while time.monotonic()<end:
+  try:
+   v=fn()
+   if v:return v
+  except Exception:pass
+  time.sleep(.5)
+ raise RuntimeError("bounded readiness timeout")
+try:
+ with zipfile.ZipFile(root/"mongodb.zip") as z:
+  name=next(n for n in z.namelist() if n.endswith("/bin/mongod.exe"));z.extract(name,root)
+ binary=root/name
+ ports=[]
+ for i in range(3):
+  s=socket.socket();s.bind(("127.0.0.1",0));ports.append(s.getsockname()[1]);s.close()
+ for i,port in enumerate(ports):
+  data=root/f"member{i}-{time.time_ns()}";data.mkdir()
+  processes.append(subprocess.Popen([str(binary),"--dbpath",str(data),"--port",str(port),"--bind_ip","127.0.0.1","--replSet","monedaAcceptance","--oplogSize","128","--wiredTigerCacheSizeGB","0.25","--setParameter","enableTestCommands=1","--logpath",str(root/f"mongod{i}.log")],creationflags=subprocess.CREATE_NO_WINDOW))
+  c=MongoClient(f"mongodb://127.0.0.1:{port}/?directConnection=true",serverSelectionTimeoutMS=1000);clients.append(c);wait(lambda:c.admin.command("ping"))
+ clients[0].admin.command("replSetInitiate",{"_id":"monedaAcceptance","members":[{"_id":i,"host":f"127.0.0.1:{p}"} for i,p in enumerate(ports)]})
+ uri="mongodb://"+",".join(f"127.0.0.1:{p}" for p in ports)+"/?replicaSet=monedaAcceptance"
+ client=MongoClient(uri,serverSelectionTimeoutMS=10000);wait(lambda:client.admin.command("hello").get("isWritablePrimary"))
+ emit("topology",version=client.server_info()["version"],hello=client.admin.command("hello"))
+ store=MongoStore(uri,"moneda_disposable_acceptance")
+ from app.repositories.store import MemoryStore
+ memory=MemoryStore();actor,source=seed(memory)
+ for collection,rows in memory._data.items():
+  for row in rows:
+   if collection=="users":row["email"]=row["_id"]+"@example.invalid"
+   store.insert_one(collection,row)
+ p=receipt(store,status="CONFIRMED",amount=10)
+ store.update_one("payments",{"_id":p["_id"]},{"confirmed_at":utcnow()-timedelta(days=31)})
+ def snapshot():return {n:list(store.db[n].find().sort("_id")) for n in store.db.list_collection_names()}
+ before=snapshot()
+ def rejected(tx):
+  publish_final(tx,source["_id"],actor,prepare)
+  raise RuntimeError("controlled failure after real publication")
+ try:atomic(store,rejected)
+ except RuntimeError:pass
+ after=snapshot()
+ assert all(after.get(n,[])==v for n,v in before.items()) and all(not v for n,v in after.items() if n not in before)
+ emit("atomic_rollback",result="PASS",collections=list(after))
+ published=publish_final(store,source["_id"],actor,prepare)
+ body=approval(store,"3.00")
+ def attempt(_):
+  try:return approve(store,actor,body)
+  except PublicationError as e:return {"error":e.code}
+ with ThreadPoolExecutor(max_workers=2) as pool:out=list(pool.map(attempt,range(2)))
+ records=list(store.db.commission_settlements.find())
+ emit("concurrent_settlement",outcomes=out,records=len(records))
+ assert len(records)==1
+ record=approve(store,actor,body);assert record==approve(store,actor,body)
+ competing=[approval(store,"1.00","MANAGER_COMMISSION",key="manager-"+str(i)) for i in range(2)]
+ def compete(b):
+  try:return {"success":approve(store,actor,b)["_id"]}
+  except PublicationError as e:return {"error":e.code}
+ with ThreadPoolExecutor(max_workers=2) as pool:competed=list(pool.map(compete,competing))
+ assert sum("success" in x for x in competed)==1
+ emit("distinct_key_concurrent_settlement",result="PASS",outcomes=competed)
+ original=list(store.db.commission_ledger.find())
+ pay=payment(store,record);paid=finish(store,actor,record["_id"],pay);assert finish(store,actor,record["_id"],pay)==paid
+ assert reconcile_ledger(store)["complete"] and not balances(store)["discrepancies"]
+ assert all(store.db.commission_ledger.find_one({"_id":r["_id"]})==r for r in original)
+ emit("duplicate_retry_and_consistency",result="PASS",balances=balances(store))
+ from threading import Barrier
+ barrier=Barrier(2);store.db.acceptance_natural.insert_one({"_id":"counter","value":0})
+ counts=[0,0]
+ def natural(i):
+  def callback(tx):
+   counts[i]+=1;old=tx.find_one("acceptance_natural",{"_id":"counter"})
+   if counts[i]==1:barrier.wait(timeout=10)
+   tx.update_one("acceptance_natural",{"_id":"counter"},{"value":old["value"]+1})
+  atomic(store,callback)
+ with ThreadPoolExecutor(max_workers=2) as pool:list(pool.map(natural,range(2)))
+ assert store.db.acceptance_natural.find_one({"_id":"counter"})["value"]==2 and sum(counts)>=3
+ emit("natural_write_conflict",result="PASS",callback_attempts=counts)
+ # Actual server injects WriteConflict with TransientTransactionError; driver retries callback.
+ primary=next(c for c in clients if c.admin.command("hello").get("isWritablePrimary"))
+ primary.admin.command({"configureFailPoint":"failCommand","mode":{"times":1},"data":{"failCommands":["insert"],"errorCode":112,"errorLabels":["TransientTransactionError"]}})
+ attempts=[]
+ def conflict(tx):
+  attempts.append(1);return tx.insert_one("acceptance_conflicts",{"_id":"only-once"})
+ atomic(store,conflict)
+ assert len(attempts)==2 and store.db.acceptance_conflicts.count_documents({})==1
+ emit("server_transient_write_conflict",result="PASS",callback_attempts=len(attempts),limitation="controlled real server error; not natural load conflict or retry exhaustion")
+ old=client.primary
+ try:primary.admin.command({"replSetStepDown":10,"force":True})
+ except AutoReconnect:pass
+ wait(lambda:client.admin.command("hello").get("isWritablePrimary") and client.primary!=old)
+ atomic(store,lambda tx:tx.insert_one("acceptance_failover",{"_id":"after-election"}))
+ assert store.db.acceptance_failover.count_documents({})==1
+ emit("actual_primary_failover",result="PASS",old=old,new=client.primary,limitation="post-election transaction; uncertain commit during election not exercised")
+except Exception as e:
+ import traceback;traceback.print_exc();sys.exit(1)
+finally:
+ for c in clients:c.close()
+ for p in processes:
+  p.terminate()
+ for p in processes:
+  try:p.wait(timeout=20)
+  except subprocess.TimeoutExpired:p.kill();p.wait()
+ emit("cleanup",processes_stopped=len(processes))
+

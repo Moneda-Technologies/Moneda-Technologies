@@ -1,0 +1,44 @@
+✔ exact large amounts retain every digit without floating point (3.6987ms)
+✔ signed amounts and original fractional precision remain visible (0.3827ms)
+✔ uncertain numeric observations are never called exact (0.4027ms)
+✔ currency remains explicit and separate (0.4025ms)
+✔ customer payout denial is explained without changing eligibility (0.69ms)
+✔ financial labels preserve partial states and recovery (0.591ms)
+✔ review balances never render missing evidence as zero (0.6592ms)
+✔ explicit zero and valid observed balances retain their values (0.3107ms)
+✔ quarantine overrides a numeric observation for banking display (0.3074ms)
+✔ denial shows one actionable explanation and the recorded reason (2.1812ms)
+✔ revocation stays separate from pending approval (0.3288ms)
+✔ new employee is pending, without false rejection text (0.3293ms)
+✔ reinstated device still needs approval (0.3893ms)
+✔ missing binding explains safe recovery without pretending to be approved (0.3522ms)
+✔ missing rejection reason is disclosed honestly (0.3671ms)
+✔ unchecked consent makes no GPS request (23.3137ms)
+✔ GPS error 1 blocks evidence submission (1.2229ms)
+✔ GPS error 2 blocks evidence submission (0.482ms)
+✔ GPS error 3 blocks evidence submission (0.3368ms)
+✔ missing secure GPS support {"secure":false} (0.4728ms)
+✔ missing secure GPS support {"supported":false} (0.34ms)
+✔ invalid/low accuracy reading {"latitude":91} (0.6026ms)
+✔ invalid/low accuracy reading {"longitude":-181} (0.4185ms)
+✔ invalid/low accuracy reading {"accuracy":1001} (0.7388ms)
+✔ invalid/low accuracy reading {"accuracy":null} (0.9734ms)
+✔ fresh collection on every attempt and exact geolocation options (4.2621ms)
+✔ fingerprint unavailable blocks login evidence (0.621ms)
+✔ withdrawing consent during collection cancels submission (0.742ms)
+✔ prompt: native request starts synchronously in the explicit action (0.846ms)
+✔ granted: native request starts synchronously in the explicit action (0.4105ms)
+✔ an unresolved permission query cannot delay the native request (0.5349ms)
+✔ denied: no repeated native requests, show instructions and Retry (0.5015ms)
+✔ Permissions API unsupported still requests native GPS (0.5495ms)
+✔ Ask plus native code 1 does not falsely claim site permission was permanently blocked (0.5258ms)
+✔ Permissions-Policy denial is reported separately (0.6193ms)
+✔ legacy Chrome featurePolicy is diagnosed before a blocked request (0.3217ms)
+ℹ tests 36
+ℹ suites 0
+ℹ pass 36
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1438.9147

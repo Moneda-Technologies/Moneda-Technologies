@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 
-from flask import Blueprint, current_app, request
+from flask import Blueprint, current_app, request, send_file
+from app.catalog.documents import category_display, tds_document
 
 from app.api.responses import failure, success
 from app.middleware.access import current_user, customer_id_from, customer_record, enforce_active_customer, login_required, permission_required
@@ -40,7 +41,7 @@ def countries():
 @login_required
 def categories():
     rows, _ = current_app.extensions["store"].list("categories", {"active": True}, limit=100, sort="sort_order", direction=1)
-    return success(rows)
+    return success([{**row, "name": category_display(row["name"])} for row in rows])
 
 
 @bp.get("/machines")
@@ -92,7 +93,7 @@ def catalog_families():
     rows, _ = current_app.extensions["store"].list(
         "categories", {"active": True, "calculator_enabled": True}, limit=10, sort="sort_order", direction=1,
     )
-    return success([{"id": row["_id"], "name": row["name"]} for row in rows])
+    return success([{"id": row["_id"], "name": category_display(row["name"])} for row in rows])
 
 
 @bp.get("/catalog/product-types")
@@ -102,7 +103,7 @@ def product_types_v1():
         "categories", {"active": True, "calculator_enabled": True}, limit=10, sort="sort_order", direction=1,
     )
     return success([{
-        "id": row["_id"], "name": row["name"], "description": row.get("description", ""),
+        "id": row["_id"], "name": category_display(row["name"]), "description": row.get("description", ""),
         "icon": row.get("icon"), "sort_order": row.get("sort_order"),
     } for row in rows])
 
@@ -113,7 +114,7 @@ def blanket_categories():
     rows, _ = current_app.extensions["store"].list(
         "blanket_categories", {"active": True}, limit=20, sort="sort_order", direction=1,
     )
-    return success([{"id": row["_id"], "name": row["name"]} for row in rows])
+    return success([{"id": row["_id"], "name": category_display(row["name"])} for row in rows])
 
 
 @bp.get("/catalog/blankets/options")
@@ -335,3 +336,16 @@ def price_preview(product_id: str):
         return failure(str(exc), status=409)
     except ValueError as exc:
         return failure(str(exc), status=422)
+
+
+@bp.get("/products/<product_id>/tds")
+@permission_required("products.view")
+def product_tds(product_id):
+    product = get_active_catalog_product(current_app.extensions["store"], product_id)
+    path = tds_document(product) if product else None
+    if path is None:
+        return failure("Technical data sheet not available", status=404)
+    response = send_file(path, mimetype="application/pdf", as_attachment=request.args.get("download") == "1")
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    return response

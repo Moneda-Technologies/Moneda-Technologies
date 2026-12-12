@@ -375,10 +375,7 @@ def test_signup_completion_rejects_mismatch_or_missing_password_fields(app, clie
 
 def test_customer_creation_assigns_creator_and_me_uses_canonical_access(app, client):
     add_test_user(app, "customer-creator")
-    with client.session_transaction() as session:
-        session["user_id"] = "customer-creator"
-        session["role_id"] = "user"
-        session.permanent = True
+    _login_as_user(client, "customer-creator")
     response = client.post("/api/v1/customers", json={
         "name": "Assigned Customer", "contact_name": "Contact", "email": "contact@example.com",
         "phone": "+91 9876543210", "address": "Road", "continent": "Asia", "country_code": "IN",
@@ -410,9 +407,7 @@ def test_admin_customer_assignment_is_server_enforced_and_idempotent(app, client
     second = client.patch("/api/v1/admin/users/assigned-user", json={"customer_ids": []})
     assert second.status_code == 200
     assert store.find_one("customers", {"_id": "assignment-customer"})["assigned_user_ids"] == []
-    with client.session_transaction() as session:
-        session["user_id"] = "assigned-user"
-        session["role_id"] = "user"
+    _login_as_user(client, "assigned-user")
     denied = client.patch("/api/v1/admin/users/user-demo-admin", json={"customer_ids": ["assignment-customer"]})
     assert denied.status_code == 403
 
@@ -428,8 +423,7 @@ def test_customer_access_migration_promotes_explicit_legacy_user_relationship(ap
     })
     store.update_one("users", {"_id": "legacy-assigned-user"}, {"customer_ids": ["legacy-assigned-customer"]})
     assert repair_customer_assignments(store) == 1
-    with client.session_transaction() as session:
-        session["user_id"] = "legacy-assigned-user"
+    _login_as_user(client, "legacy-assigned-user")
     response = client.get("/api/v1/customers")
     assert response.status_code == 200
     assert [row["_id"] for row in response.json["data"]["items"]] == ["legacy-assigned-customer"]
@@ -614,7 +608,7 @@ def test_quotation_sequence_and_snapshot_immutability(app, authenticated):
     assert authenticated.post("/api/v1/cart/items", json=payload).status_code == 201
     quote = authenticated.post("/api/v1/quotations", json={"company_id": COMPANY, "customer_id": "customer-demo-1", "currency": "EUR"})
     assert quote.status_code == 201
-    assert quote.json["data"]["quotation_number"] == "MT-MONEDA-DEMO-001"
+    assert quote.json["data"]["quotation_number"] == "MT-MONEDA-001"
     quote_id = quote.json["data"]["_id"]
     assert quote.json["data"]["lines"][0]["master_unit_price"] == 10
     configure_product(app, base_price=50)
@@ -642,7 +636,7 @@ def test_quotation_pdf_preview_returns_valid_pdf_response(app, authenticated):
 
 def test_sent_quotation_can_be_resent_without_duplication_and_logs_event(app, authenticated, monkeypatch):
     configure_product(app, base_price=10)
-    app.extensions["store"].update_one("customers", {"_id": COMPANY}, {"email": "customer@example.com"})
+    app.extensions["store"].insert_one("customers", {"_id": COMPANY, "name": "Resend Customer", "active": True, "email": "customer@example.com"})
     app.extensions["store"].update_one("users", {"_id": "user-demo-admin"}, {
         "name": "Athul Nair", "email": "salesperson@example.com", "phone": "+91 98765 43210",
     })
@@ -720,7 +714,7 @@ def test_quotation_without_customer_email_accepts_one_off_recipient(app, authent
     assert app.extensions["email_provider"].messages[-1]["to"] == ["recipient@example.com"]
 
 
-def test_customer_specific_quotation_sequences_are_independent(app, authenticated):
+def test_customer_specific_quotation_sequences_are_independent(app, authenticated, sample_customers):
     configure_product(app, base_price=10)
 
     def add_item(customer_id: str):
@@ -760,7 +754,7 @@ def test_legacy_quotation_numbers_are_preserved(app, authenticated):
     assert response.json["data"]["quotation_number"] == "MON_Q0028"
 
 
-def test_customer_carts_are_isolated_and_persistent(app, authenticated):
+def test_customer_carts_are_isolated_and_persistent(app, authenticated, sample_customers):
     item_payload = {
         "product_id": "mtech_active_sf", "currency": "EUR", "quantity": 1,
         "configuration": {"thickness_mm": 1.96, "length": 1000, "width": 1000, "dimension_unit": "mm", "format_type": "cut_format"},
@@ -787,7 +781,7 @@ def test_customer_carts_are_isolated_and_persistent(app, authenticated):
     assert app.extensions["store"].count("carts") == 2
 
 
-def test_customer_code_is_stable_when_customer_name_changes(app, authenticated):
+def test_customer_code_is_stable_when_customer_name_changes(app, authenticated, sample_customers):
     assert customer_code("ABC Packaging & Printing") == "ABC-PACKAGING"
     before = app.extensions["store"].find_one("customers", {"_id": "customer-demo-1"})
     assert before["customer_code"] == "NORTHSTAR"
@@ -909,7 +903,7 @@ def test_customer_country_does_not_add_tax(app, authenticated):
     assert line["line_total"] == 42
 
 
-def test_india_price_preview_ignores_legacy_gst_flags(authenticated):
+def test_india_price_preview_ignores_legacy_gst_flags(authenticated, sample_customers):
     assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
     base = {
         "customer_id": "customer-demo-1", "currency": "INR", "quantity": 1, "discount_percent": 0,
@@ -930,7 +924,7 @@ def test_india_price_preview_ignores_legacy_gst_flags(authenticated):
     assert "gst_amount" not in inclusive and "tax_amount" not in inclusive
 
 
-def test_price_preview_quantity_ten_keeps_explicit_zero_discount(authenticated):
+def test_price_preview_quantity_ten_keeps_explicit_zero_discount(authenticated, sample_customers):
     assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
     response = authenticated.post("/api/v1/products/mtech_magnum_sf/price-preview", json={
         "customer_id": "customer-demo-1", "currency": "INR", "quantity": 10, "discount_percent": 0,
@@ -981,7 +975,7 @@ def test_price_preview_quantity_ten_keeps_explicit_zero_discount(authenticated):
 
 
 @pytest.mark.parametrize("discount", [0, 0.5, 1, 2.5])
-def test_price_preview_discount_options_are_authoritative(authenticated, discount):
+def test_price_preview_discount_options_are_authoritative(authenticated, discount, sample_customers):
     authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"})
     response = authenticated.post("/api/v1/products/mtech_magnum_sf/price-preview", json={
         "customer_id": "customer-demo-1", "currency": "INR", "quantity": 1,
@@ -1240,6 +1234,7 @@ def test_document_edit_workflow_reprices_server_side_and_keeps_snapshots_isolate
 
 def test_order_update_is_noop_for_duplicate_payload_and_archives_each_revision_once(app, authenticated):
     store = app.extensions["store"]
+    store.insert_one("customers", {"_id": COMPANY, "name": "Archive Customer", "active": True})
     configuration = {
         "thickness_mm": 1.96, "length": 1000, "width": 1000,
         "dimension_unit": "mm", "format_type": "cut_format",
@@ -1333,7 +1328,7 @@ def test_legacy_working_order_lines_compare_without_false_added_removed_changes(
     assert detail.json["data"]["changes_from_quotation"] == []
 
 
-def test_superadmin_price_lists_use_real_server_assets_and_audit_delivery(app, authenticated):
+def test_superadmin_price_lists_use_real_server_assets_and_audit_delivery(app, authenticated, sample_customers):
     store = app.extensions["store"]
     assert app.test_client().get("/api/v1/price-lists/blankets/document").status_code == 401
     listed = authenticated.get("/api/v1/price-lists")
@@ -1484,17 +1479,17 @@ def test_working_order_conversion_does_not_attempt_final_email(app, authenticate
 
 
 def _login_as_user(client, user_id: str):
-    with client.session_transaction() as session:
-        session["user_id"] = user_id
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(client.application, client, user_id)
 
 
 def test_user_can_convert_own_authorized_quotation(app, client):
     user = add_test_user(app, "quotation-owner")
     app.extensions["store"].update_one("users", {"_id": user["_id"]}, {"device_access_mode": "any_authorized_device"})
-    app.extensions["store"].update_one("customers", {"_id": "customer-demo-1"}, {"assigned_user_ids": [user["_id"]]})
+    app.extensions["store"].insert_one("customers", {"_id": "access-test-customer", "name": "Access Test", "active": True, "status": "active", "assigned_user_ids": [user["_id"]]})
     quote = app.extensions["store"].insert_one("quotations", {
         "_id": "owner-convert-quote", "quotation_number": "MT-OWNER-001", "status": "Draft",
-        "customer_id": "customer-demo-1", "currency": "EUR", "lines": [],
+        "customer_id": "access-test-customer", "currency": "EUR", "lines": [],
         "totals": {"grand_total": 100}, "created_by_user_id": user["_id"], "payment_terms": "Advance",
     })
     _login_as_user(client, user["_id"])
@@ -1511,10 +1506,10 @@ def test_user_cannot_convert_another_users_quotation_outside_scope(app, client):
     actor = add_test_user(app, "quotation-actor-2")
     app.extensions["store"].update_one("users", {"_id": owner["_id"]}, {"device_access_mode": "any_authorized_device"})
     app.extensions["store"].update_one("users", {"_id": actor["_id"]}, {"device_access_mode": "any_authorized_device"})
-    app.extensions["store"].update_one("customers", {"_id": "customer-demo-1"}, {"assigned_user_ids": [owner["_id"]]})
+    app.extensions["store"].insert_one("customers", {"_id": "access-test-customer", "name": "Access Test", "active": True, "status": "active", "assigned_user_ids": [owner["_id"]]})
     quote = app.extensions["store"].insert_one("quotations", {
         "_id": "foreign-convert-quote", "quotation_number": "MT-FOREIGN-001", "status": "Draft",
-        "customer_id": "customer-demo-1", "currency": "EUR", "lines": [],
+        "customer_id": "access-test-customer", "currency": "EUR", "lines": [],
         "totals": {"grand_total": 100}, "created_by_user_id": owner["_id"], "payment_terms": "Advance",
     })
     _login_as_user(client, actor["_id"])
@@ -1527,17 +1522,17 @@ def test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm(app,
     store = app.extensions["store"]
     owner = add_test_user(app, "finance-owner")
     store.update_one("users", {"_id": owner["_id"]}, {"device_access_mode": "any_authorized_device"})
-    store.update_one("customers", {"_id": "customer-demo-1"}, {"assigned_user_ids": [owner["_id"]]})
+    store.insert_one("customers", {"_id": "access-test-customer", "name": "Access Test", "active": True, "status": "active", "assigned_user_ids": [owner["_id"]]})
     order = store.insert_one("orders", {
-        "_id": "finance-owner-order", "order_number": "MT-OC-FINANCE-001", "customer_id": "customer-demo-1",
-        "salesperson_id": owner["_id"], "created_by_user_id": owner["_id"], "order_amount": 458.70,
+        "_id": "finance-owner-order", "order_number": "MT-OC-FINANCE-001", "customer_id": "access-test-customer",
+        "salesperson_id": owner["_id"], "created_by_user_id": owner["_id"], "order_amount": 458.70, "currency": "EUR",
         "totals": {"grand_total": 458.70}, "status": "Pending",
     })
     incentive = store.insert_one("incentives", {
         "_id": "finance-owner-incentive", "order_id": order["_id"], "oc_number": order["order_number"],
-        "customer_id": "customer-demo-1", "salesperson_id": owner["_id"], "status": "PENDING PAYMENT",
+        "customer_id": "access-test-customer", "salesperson_id": owner["_id"], "status": "PENDING PAYMENT",
         "gross_incentive_amount": 22.94, "credit_note_deduction": 0, "paid_amount": 0, "net_payable_incentive": 22.94,
-        "incentive_lines": [],
+        "incentive_lines": [{"recipient_user_id": "finance-owner", "allocation_type": "creator", "incentive_amount": 22.94}],
     })
     _login_as_user(client, owner["_id"])
     assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
@@ -1563,15 +1558,15 @@ def test_authorized_admin_can_view_and_record_payment_but_not_confirm(app, clien
     store = app.extensions["store"]
     admin = add_test_user(app, "finance-admin", role_id="admin")
     store.update_one("users", {"_id": admin["_id"]}, {"device_access_mode": "any_authorized_device"})
-    store.update_one("customers", {"_id": "customer-demo-1"}, {"assigned_user_ids": [admin["_id"]]})
+    store.insert_one("customers", {"_id": "access-test-customer", "name": "Access Test", "active": True, "status": "active", "assigned_user_ids": [admin["_id"]]})
     order = store.insert_one("orders", {
-        "_id": "finance-admin-order", "order_number": "MT-OC-FINANCE-ADMIN-001", "customer_id": "customer-demo-1",
-        "order_amount": 100, "totals": {"grand_total": 100}, "status": "Pending",
+        "_id": "finance-admin-order", "order_number": "MT-OC-FINANCE-ADMIN-001", "customer_id": "access-test-customer",
+        "order_amount": 100, "currency": "EUR", "totals": {"grand_total": 100}, "status": "Pending",
     })
     incentive = store.insert_one("incentives", {
-        "_id": "finance-admin-incentive", "order_id": order["_id"], "customer_id": "customer-demo-1",
+        "_id": "finance-admin-incentive", "order_id": order["_id"], "customer_id": "access-test-customer",
         "salesperson_id": "finance-owner", "status": "PENDING PAYMENT", "gross_incentive_amount": 5,
-        "credit_note_deduction": 0, "paid_amount": 0, "net_payable_incentive": 5, "incentive_lines": [],
+        "credit_note_deduction": 0, "paid_amount": 0, "net_payable_incentive": 5, "incentive_lines": [{"recipient_user_id": "finance-owner", "allocation_type": "creator", "incentive_amount": 5}],
     })
     _login_as_user(client, admin["_id"])
     assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
@@ -1581,7 +1576,7 @@ def test_authorized_admin_can_view_and_record_payment_but_not_confirm(app, clien
     assert client.post(f"/api/v1/payments/{created.json['data']['_id']}/confirm", json={}).status_code == 403
 
 
-def test_order_confirmation_configuration_is_server_authoritative(app, authenticated):
+def test_order_confirmation_configuration_is_server_authoritative(app, authenticated, sample_customers):
     store = app.extensions["store"]
     customer = store.find_one("customers", {"_id": "customer-demo-1"}) or {}
     quote = store.insert_one("quotations", {
@@ -1610,7 +1605,7 @@ def test_order_confirmation_configuration_is_server_authoritative(app, authentic
     assert order["bcc"] == ["accounts@example.com"]
 
 
-def test_order_confirmation_rejects_more_than_five_additional_recipients(authenticated, app):
+def test_order_confirmation_rejects_more_than_five_additional_recipients(authenticated, app, sample_customers):
     quote = app.extensions["store"].insert_one("quotations", {
         "_id": "oc-recipient-limit", "quotation_number": "MT-OC-TEST-002", "status": "Sent",
         "customer_id": "customer-demo-1", "currency": "EUR", "lines": [],
@@ -1623,7 +1618,7 @@ def test_order_confirmation_rejects_more_than_five_additional_recipients(authent
     assert response.status_code == 422
 
 
-def test_order_confirmation_rejects_invalid_additional_recipient(authenticated, app):
+def test_order_confirmation_rejects_invalid_additional_recipient(authenticated, app, sample_customers):
     quote = app.extensions["store"].insert_one("quotations", {
         "_id": "oc-recipient-invalid", "quotation_number": "MT-OC-TEST-003", "status": "Sent",
         "customer_id": "customer-demo-1", "currency": "EUR", "lines": [],
@@ -1669,25 +1664,25 @@ def test_category_incentive_rates_are_snapshotted_per_order_line(app):
     assert [line["incentive_rate_snapshot"] for line in persisted["incentive_lines"]] == [5.0, 3.0, 6.0]
 
 
-def test_missing_category_rate_snapshots_zero_without_blocking_order(app):
+def test_missing_category_rate_fails_without_saving_commission(app):
     store = app.extensions["store"]
     salesperson = add_test_user(app, "missing-category-rate")
     salesperson["incentive_rates"] = {"blankets": 5}
     store.insert_one("products", {"_id": "missing-chemical", "name": "Missing Chemical", "category_id": "chemicals"})
-    incentive = create_incentive_for_order(store, {
-        "_id": "missing-rate-order", "order_number": "MT-OC-MISSING-001", "customer_id": COMPANY,
-        "order_amount": 100, "products_snapshot": [{"product_id": "missing-chemical", "line_total": 100}],
-    }, salesperson)
-    assert incentive["gross_incentive_amount"] == 0.0
-    assert incentive["incentive_lines"][0]["incentive_rate_snapshot"] == 0.0
-    assert incentive["incentive_lines"][0]["incentive_eligible_snapshot"] is False
+    from app.finance.service import IncentiveConfigurationError
+    with pytest.raises(IncentiveConfigurationError, match="Missing commission configuration"):
+        create_incentive_for_order(store, {
+            "_id": "missing-rate-order", "order_number": "MT-OC-MISSING-001", "customer_id": COMPANY,
+            "order_amount": 100, "products_snapshot": [{"product_id": "missing-chemical", "line_total": 100}],
+        }, salesperson)
+    assert store.count("incentives", {"order_id": "missing-rate-order"}) == 0
 
 
 def test_payment_must_be_submitted_before_superadmin_confirmation(app, authenticated):
     store = app.extensions["store"]
-    order = store.insert_one("orders", {"_id": "payment-lifecycle-order", "order_number": "MT-OC-PAYMENT-001", "customer_id": COMPANY, "order_amount": 100, "totals": {"grand_total": 100}})
+    order = store.insert_one("orders", {"_id": "payment-lifecycle-order", "order_number": "MT-OC-PAYMENT-001", "customer_id": COMPANY, "currency": "EUR", "order_amount": 100, "totals": {"grand_total": 100}})
     incentive = store.insert_one("incentives", {"_id": "payment-lifecycle-incentive", "order_id": order["_id"], "customer_id": COMPANY, "status": "PENDING PAYMENT", "gross_incentive_amount": 2, "credit_note_deduction": 0, "paid_amount": 0, "net_payable_incentive": 2})
-    payment = store.insert_one("payments", {"_id": "payment-lifecycle-payment", "order_id": order["_id"], "customer_id": COMPANY, "amount": 100, "payment_date": utcnow(), "status": "PAYMENT RECORDED"})
+    payment = store.insert_one("payments", {"_id": "payment-lifecycle-payment", "order_id": order["_id"], "customer_id": COMPANY, "amount": 100, "currency": "EUR", "payment_date": utcnow(), "status": "PAYMENT RECORDED"})
     not_ready = authenticated.post(f"/api/v1/payments/{payment['_id']}/confirm", json={})
     assert not_ready.status_code == 409
     assert store.find_one("payments", {"_id": payment["_id"]})["status"] == "PAYMENT RECORDED"
@@ -1739,7 +1734,7 @@ def test_category_incentive_configuration_is_superadmin_only(app, client):
     assert superadmin_target.status_code == 422
 
 
-def test_india_inr_display_creates_eur_tax_free_quotation(app, authenticated):
+def test_india_inr_display_creates_eur_tax_free_quotation(app, authenticated, sample_customers):
     assert authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"}).status_code == 200
     app.extensions["store"].update_one("products", {"_id": "mtech_active_sf"}, {
         "pricing": {"pricing_type": "per_sqm", "price": 100, "master_currency": "EUR", "unit": "sqm"},
@@ -1803,7 +1798,7 @@ def test_india_inr_display_creates_eur_tax_free_quotation(app, authenticated):
     assert "tax_amount" not in document["totals"]
 
 
-def test_magnum_price_preview_uses_seeded_eur_price_and_exact_area(authenticated):
+def test_magnum_price_preview_uses_seeded_eur_price_and_exact_area(authenticated, sample_customers):
     authenticated.post("/api/v1/companies/select-customer", json={"customer_id": "customer-demo-1"})
     response = authenticated.post("/api/v1/products/mtech_magnum_sf/price-preview", json={
         "customer_id": "customer-demo-1", "display_currency": "INR",

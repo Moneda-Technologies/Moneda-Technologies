@@ -1,0 +1,5 @@
+# Preserve all historical evidence bytes, including JSON provenance metadata.
+# JSON whitespace checks permit its original CRLF line endings.
+docs/audit/release-acceptance-evidence/* -text whitespace=cr-at-eol
+# Original runtime output and inert harnesses retain recorded whitespace.
+docs/audit/release-acceptance-evidence/*.txt -whitespace

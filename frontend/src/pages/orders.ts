@@ -1,3 +1,4 @@
+import { categoryDisplay } from "../utils/category-display";
 import { financeApi, orderApi } from "../api";
 import { refreshIcons } from "../components/icons";
 import { openModal } from "../components/modal";
@@ -18,12 +19,12 @@ function paymentStatus(order: Record<string, unknown>): string {
 
 function orderCategoryLabel(line: Record<string, unknown>): string {
   const category = String(line.category_name ?? line.category_label ?? line.category ?? "").trim();
-  if (category) return category;
+  if (category) return categoryDisplay(category);
   const id = String(line.category_id ?? "").trim().toLowerCase();
   const format = String((line.configuration as Record<string, unknown> | undefined)?.format_type ?? line.format_type ?? "").toLowerCase();
-  if (id === "blankets") return format === "bar_format" ? "Bar Type" : format === "cut_format" ? "Cut Pcs" : "Printing Blankets";
+  if (id === "blankets") return format === "bar_format" ? "Bar Type" : format === "cut_format" ? "Cut Pcs" : "Offset printing blankets";
   if (id === "mpacks") return "Underpacking";
-  if (id === "chemicals") return "Chemicals & Maintenance";
+  if (id === "chemicals") return "Pressroom washing solution and fountain concentrates";
   return id ? id.replaceAll("_", " ") : "Product";
 }
 

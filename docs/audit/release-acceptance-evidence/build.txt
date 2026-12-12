@@ -1,0 +1,28 @@
+
+> moneda-technologies-frontend@1.0.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 1606 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.91 kB │ gzip:   0.47 kB
+dist/assets/index-BNMkTSu9.css  240.84 kB │ gzip:  42.55 kB
+dist/assets/fp.esm-D1jJapvi.js   36.27 kB │ gzip:  16.08 kB
+dist/assets/charts-sRkgK8jz.js  206.65 kB │ gzip:  70.73 kB
+dist/assets/icons-DPEXzyXl.js   337.00 kB │ gzip:  72.82 kB
+dist/assets/index-DNHjHyR5.js   552.34 kB │ gzip: 144.45 kB
+node.exe : 
+At line:1 char:1
++ & "E:\/node.exe" "E:\/node_modules/npm/bin/npm-cli.js" run build
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: 
+https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 12.98s

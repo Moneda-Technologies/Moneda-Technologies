@@ -1,0 +1,26 @@
+.....F.FF                                                                [100%]
+================================== FAILURES ===================================
+_______________ test_user_can_convert_own_authorized_quotation ________________
+backend\tests\test_api.py:1502: in test_user_can_convert_own_authorized_quotation
+    assert configuration.status_code == 200
+E   assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+___ test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm ___
+backend\tests\test_api.py:1543: in test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm
+    assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = get('/api/v1/incentives/finance-owner-incentive')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+______ test_authorized_admin_can_view_and_record_payment_but_not_confirm ______
+backend\tests\test_api.py:1577: in test_authorized_admin_can_view_and_record_payment_but_not_confirm
+    assert client.get(f"/api/v1/incentives/{incentive['_id']}").status_code == 200
+E   AssertionError: assert 403 == 200
+E    +  where 403 = <WrapperTestResponse streamed [403 FORBIDDEN]>.status_code
+E    +    where <WrapperTestResponse streamed [403 FORBIDDEN]> = get('/api/v1/incentives/finance-admin-incentive')
+E    +      where get = <ReportingClient <Flask 'app'>>.get
+=========================== short test summary info ===========================
+FAILED backend/tests/test_api.py::test_user_can_convert_own_authorized_quotation
+FAILED backend/tests/test_api.py::test_oc_owner_can_view_and_record_payment_and_incentive_but_not_confirm
+FAILED backend/tests/test_api.py::test_authorized_admin_can_view_and_record_payment_but_not_confirm
+3 failed, 6 passed, 98 deselected in 15.55s

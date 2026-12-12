@@ -14,10 +14,11 @@ from flask import Blueprint, Response, current_app, request
 from app.api.responses import failure, success
 from app.communication.email import EmailDeliveryError, email_diagnostic_id
 from app.customers.codes import available_customer_code
-from app.finance.service import IncentiveConfigurationError, cancel_unpaid_incentives_for_order, create_incentive_for_order, has_payout_link, is_voided_or_deleted_payment, linked_records_for_order, money, payment_rollup, validate_incentive_configuration
+from app.finance.service import IncentiveConfigurationError, cancel_unpaid_incentives_for_order, has_payout_link, is_voided_or_deleted_payment, linked_records_for_order, money, payment_read_summary, payment_rollup
+from app.finance.publication import PublicationError, TransactionStore, publish_final, atomic_request, current_store, audit_event
 from app.middleware.access import current_user, customer_access_ids_for_user, customer_record, enforce_customer, login_required, permission_required, superadmin_required
 from app.repositories.store import utcnow
-from app.services.audit import audit
+from app.services.audit import audit as _legacy_audit
 from app.services.document_archive import archive_version, build_revision_diff
 from app.services.version_signature import capture_signature_snapshot, public_signature_snapshot
 from app.services.business_logic import customer_client_type, manager_snapshot
@@ -31,6 +32,37 @@ _CONVERSION_LOCK = Lock()
 _ORDER_REVISION_LOCK = Lock()
 PAYMENT_TERMS = ("Advance", "POD", "30 Days from receipt", "60 Days", "Custom")
 WORKING_STATES = {"WORKING", "AWAITING_PAYMENT", "PAYMENT_RECORDED", "PAYMENT_CONFIRMED", "READY_FOR_DISPATCH", "READY_TO_FINALIZE", "CANCELLED"}
+
+
+@bp.errorhandler(PublicationError)
+def _publication_error(exc):
+    return failure(str(exc), status=exc.status, error=exc.code)
+
+
+def audit(action, entity, entity_id=None, metadata=None):
+    store = current_store(current_app.extensions["store"])
+    if isinstance(store, TransactionStore):
+        return audit_event(store, current_user() or {}, action, entity, entity_id, metadata)
+    return _legacy_audit(action, entity, entity_id, metadata)
+
+
+def _write_working_order(store, order, changes):
+    """CAS prevents a stale editor from overwriting a newly published source."""
+    from app.finance.receipt_policy import terminal_order
+    if terminal_order(order) or terminal_order(store.find_one("orders", {"_id": order["_id"]})):
+        raise PublicationError("Cancelled or deleted orders cannot be reopened by working-order edits", 409, "ORDER_TERMINAL")
+    query = {"_id": order["_id"], "finalized": {"$ne": True}, "locked": {"$ne": True}, "status": {"$ne": "Deleted"}}
+    terminal_states = ["Cancelled", "Canceled", "CANCELLED", "CANCELED", "Deleted", "DELETED", "ARCHIVED"]
+    for field in ("status", "order_status", "lifecycle_state"):
+        query[field] = {"$nin": terminal_states}
+    if "updated_at" in order:
+        query["updated_at"] = order["updated_at"]
+    if store.find_one("incentives", {"$or": [{"order_id": order["_id"]}, {"oc_id": order["_id"]}]}):
+        raise PublicationError("An existing commission snapshot protects this source; an explicit adjustment is required", 423, "COMMISSION_ADJUSTMENT_REQUIRED")
+    updated = store.update_one("orders", query, changes)
+    if updated is None:
+        raise PublicationError("Order changed or was finalized; reload before editing", 409, "ORDER_REVISION_CONFLICT")
+    return updated
 
 
 def _record_order_version(store, order: dict, *, actor: dict, reason: str,
@@ -119,7 +151,7 @@ def _recalculate_working_order(store, order: dict, lines: list[dict]) -> dict:
         "lifecycle_state": "WORKING",
         "order_status": "WORKING",
     }
-    updated = store.update_one("orders", {"_id": order.get("_id")}, changes) or {**order, **changes}
+    updated = _write_working_order(store, order, changes)
     from app.finance.service import sync_order_payment_state
     return sync_order_payment_state(store, str(order.get("_id"))) or updated
 
@@ -163,7 +195,7 @@ def _recalculate_totals_without_reset(store, order: dict, lines: list[dict]) -> 
         "final_totals": totals, "eur_totals": calculate_quote_totals(eur_lines),
         "order_amount": totals.get("grand_total", 0),
     }
-    return store.update_one("orders", {"_id": order.get("_id")}, changes) or {**order, **changes}
+    return _write_working_order(store, order, changes)
 
 
 def _normalise_recipients(values) -> list[str]:
@@ -561,11 +593,12 @@ def _enrich_order_rows(store, rows: list[dict]) -> list[dict]:
     for row in rows:
         payments = _payment_rows_for_record(store, str(row.get("_id") or ""))
         latest_payment = payments[-1] if payments else None
-        rollup = payment_rollup(row, payments)
+        rollup = payment_read_summary(row, payments)
         if latest_payment:
             row["payment_snapshot"] = {key: value for key, value in latest_payment.items() if key != "attachment"}
         row.update({
             "payment_status": rollup["payment_status"],
+            "payment_review": rollup["payment_review"],
             "confirmed_received": rollup["confirmed_received"],
             "remaining_balance": rollup["remaining_balance"],
             "customer_credit": rollup["customer_credit"],
@@ -645,6 +678,22 @@ def _ensure_order_pdf(order: dict) -> tuple[bytes, dict]:
 
 
 def _send_order_email(order: dict, message_type: str, attachment: bytes | None = None) -> dict:
+    if not order.get("commission_publication_id"):
+        return _deliver_order_email(order, message_type, attachment)
+    if not _order_to_recipients(order):
+        raise ValueError("CUSTOMER_EMAIL_REQUIRED")
+    from app.finance.effects import enqueue, attempt_job
+    # Explicit send/resend intents are distinct. Each intent has one durable job.
+    kind = "oc_notification" if message_type == "order_confirmation" else "oc_status_notification"
+    job = enqueue(current_app.extensions["store"], kind, order["_id"], order["commission_publication_id"],
+        (current_user() or {}).get("_id"), int(order.get("version") or 1), intent=str(uuid4()))
+    result = attempt_job(current_app._get_current_object(), job["_id"])
+    if not result or result.get("status") != "completed":
+        raise RuntimeError("Notification queued for recovery")
+    return {"id": result.get("delivery_id"), "diagnostic_id": result.get("diagnostic_id")}
+
+
+def _deliver_order_email(order: dict, message_type: str, attachment: bytes | None = None, *, recovery_id=None, actor_id=None) -> dict:
     recipients = _order_to_recipients(order)
     if not recipients:
         raise ValueError("CUSTOMER_EMAIL_REQUIRED")
@@ -674,9 +723,9 @@ def _send_order_email(order: dict, message_type: str, attachment: bytes | None =
         cc=cc, bcc=bcc,
         request_id=f"{message_type}-{order.get('_id')}",
     )
-    current_app.extensions["store"].insert_one("email_logs", {
+    current_app.extensions["store"].upsert_one("email_logs", {"_id": recovery_id or str(uuid4())}, {
         "order_id": order.get("_id"), "recipient": recipients, "subject": subject,
-        "message_type": message_type, "sent_by": (current_user() or {}).get("_id"),
+        "message_type": message_type, "sent_by": actor_id if recovery_id else (current_user() or {}).get("_id"),
         "status": "sent", "provider_id": result.get("id"), "cc": result.get("cc", []), "bcc": result.get("bcc", []),
         "diagnostic_id": result.get("diagnostic_id"), "stage": result.get("stage", "message_submission"),
         "attachments": [str(order.get("oc_pdf_filename"))] if attachment is not None else [],
@@ -781,9 +830,10 @@ def get_order(order_id: str):
     if not _can_access_order_record(order):
         return failure("Customer access denied", status=403)
     payments = _payment_rows_for_record(store, order_id)
-    rollup = payment_rollup(order, payments)
+    rollup = payment_read_summary(order, payments)
     order.update({
         "payment_status": rollup["payment_status"],
+        "payment_review": rollup["payment_review"],
         "confirmed_received": rollup["confirmed_received"],
         "remaining_balance": rollup["remaining_balance"],
         "customer_credit": rollup["customer_credit"],
@@ -828,9 +878,10 @@ def get_order(order_id: str):
 
 @bp.delete("/orders/<order_id>")
 @superadmin_required
+@atomic_request
 def delete_order(order_id: str):
     """Safely archive a working Order or OC without destroying history."""
-    store = current_app.extensions["store"]
+    store = current_store(current_app.extensions["store"])
     order = _find_order_record(store, order_id)
     if not order or order.get("status") == "Deleted":
         return failure("Order not found", status=404)
@@ -849,7 +900,8 @@ def delete_order(order_id: str):
                 error="ORDER_HAS_FINAL_CONFIRMATION",
                 details={"order_confirmation_id": str(linked_confirmation.get("_id") or "")},
             )
-    linked_payments, _ = store.list("payments", {"$or": [{"order_id": order_id}, {"oc_id": order_id}]}, limit=100_000)
+    payment_references = {order_id, str(order.get("source_order_id") or order_id)}
+    linked_payments, _ = store.list("payments", {"$or": [{field: value} for field in ("order_id", "oc_id") for value in payment_references]}, limit=100_000)
     active_payments = [payment for payment in linked_payments if not is_voided_or_deleted_payment(payment)]
     if active_payments:
         return failure(
@@ -858,6 +910,8 @@ def delete_order(order_id: str):
             details={"payment_ids": [str(payment.get("_id")) for payment in active_payments]},
         )
     linked_incentives = linked_records_for_order(store, "incentives", order_id)
+    from app.finance.settlements import require_reversed
+    require_reversed(store, linked_incentives, order_id=order_id)
     paid_incentives = [row for row in linked_incentives if str(row.get("status") or "").upper() == "PAID" or money(row.get("paid_amount")) > 0 or has_payout_link(row)]
     linked_allocations = linked_records_for_order(store, "incentive_allocations", order_id)
     paid_allocations = [row for row in linked_allocations if str(row.get("status") or "").upper() == "PAID" or money(row.get("paid_amount")) > 0 or has_payout_link(row)]
@@ -1264,7 +1318,7 @@ def mark_materials_ready(order_id: str):
     if str(order.get("payment_terms") or "Advance") == "Advance":
         return failure("Advance orders are released after confirmed payment; materials-ready is for non-advance orders", status=409, error="PAYMENT_GATE_REQUIRED")
     now = utcnow()
-    updated = store.update_one("orders", {"_id": order_id}, {
+    updated = _write_working_order(store, order, {
         "materials_ready_for_dispatch": True,
         "materials_ready_at": now,
         "materials_ready_by": (current_user() or {}).get("_id"),
@@ -1272,7 +1326,7 @@ def mark_materials_ready(order_id: str):
         "order_status": "READY_FOR_DISPATCH",
         "status": "Ready for Dispatch",
         "history": [*order.get("history", []), {"status": "READY_FOR_DISPATCH", "at": now, "by": (current_user() or {}).get("_id")}],
-    }) or order
+    })
     audit("order.materials_ready", "order", order_id, {})
     return success(updated, "Materials marked ready for dispatch")
 
@@ -1280,113 +1334,48 @@ def mark_materials_ready(order_id: str):
 @bp.post("/orders/<order_id>/finalize")
 @superadmin_required
 def finalize_order(order_id: str):
-    """Create exactly one immutable Order Confirmation from a working Order."""
-    store = current_app.extensions["store"]
-    with _CONVERSION_LOCK:
-        existing = store.find_one("order_confirmations", {"source_order_id": order_id})
-        if existing:
-            return success(existing, "Order Confirmation already finalized")
-        order = store.find_one("orders", {"_id": order_id})
-        if not order:
-            existing = store.find_one("order_confirmations", {"source_order_id": order_id})
-            if existing:
-                return success(existing, "Order Confirmation already finalized")
-            return failure("Working Order not found", status=404)
-        if order.get("final_oc_id"):
-            existing = store.find_one("order_confirmations", {"_id": order.get("final_oc_id")})
-            if existing:
-                return success(existing, "Order Confirmation already finalized")
-        if order.get("finalized") or str(order.get("lifecycle_state") or "").upper() == "FINALIZED":
-            existing = store.find_one("order_confirmations", {"source_order_id": order_id})
-            if existing:
-                return success(existing, "Order Confirmation already finalized")
-            return failure("Order is already finalized", status=409, error="order_already_finalized")
+    """Atomically publish the final OC and its complete Step 2 allocation set."""
+    actor = current_user() or {}
+    signature = capture_signature_snapshot(actor, current_app.config["UPLOAD_DIRECTORY"])
 
-        # The working Order is already server-priced whenever an item changes.
-        # Finalization must copy that exact commercial state; repricing here
-        # would make the immutable OC differ from the approved working Order.
-        if not _working_order_lines(order):
-            return failure("A working Order must contain at least one item", status=422, error="ORDER_REQUIRES_ITEM")
-
-        payments = _payment_rows_for_record(store, order_id)
-        rollup = payment_rollup(order, payments)
-        terms = str(order.get("payment_terms") or "Advance").strip()
-        if terms == "Advance" and rollup.get("invoice_status") != "PAID":
-            return failure("Advance orders require a confirmed payment before finalization", status=409, error="PAYMENT_CONFIRMATION_REQUIRED", details=rollup)
-        if terms != "Advance" and not order.get("materials_ready_for_dispatch"):
-            return failure("Materials must be marked ready for dispatch before finalization", status=409, error="MATERIALS_READY_REQUIRED")
-
-        salesperson_id = order.get("salesperson_id") or order.get("created_by_user_id")
-        salesperson = store.find_one("users", {"_id": salesperson_id}) or {}
-        final_record = deepcopy(order)
-        final_record.pop("_id", None)
-        final_record.pop("_storage_collection", None)
+    def prepare(store, order):
+        rollup = payment_rollup(order, _payment_rows_for_record(store, str(order["_id"])))
+        final = deepcopy(order)
+        final.pop("_id", None)
+        final.pop("_storage_collection", None)
         now = utcnow()
-        oc_number = _next_oc_number(store, _order_customer_id(order))
-        final_record.update({
-            "order_number": oc_number, "oc_number": oc_number,
+        number = _next_oc_number(store, _order_customer_id(order))
+        final.update({
+            "order_number": number, "oc_number": number,
             "order_id": order.get("order_number"), "source_order_number": order.get("order_number"),
             "record_type": "ORDER_CONFIRMATION", "order_kind": "FINAL", "lifecycle_state": "FINAL",
             "order_status": "FINALIZED", "document_type": "order_confirmation", "status": "Finalized",
             "finalized": True, "locked": True, "financial_locked": True,
-            "source_order_id": order_id, "source_quote_id": order.get("quotation_id"),
-            "finalization_state": "FINALIZED",
-            "finalized_at": now, "finalized_by": (current_user() or {}).get("_id"),
+            "source_order_id": order["_id"], "source_quote_id": order.get("quotation_id"),
+            "finalization_state": "FINALIZED", "finalized_at": now, "finalized_by": actor.get("_id"),
             "payment_status": rollup["payment_status"], "confirmed_received": rollup["confirmed_received"],
             "total_confirmed_payments": rollup["total_confirmed_payments"], "remaining_balance": rollup["remaining_balance"],
             "customer_credit": rollup["customer_credit"], "pending_payment_count": rollup["pending_payment_count"],
-            "history": [*order.get("history", []), {"status": "FINAL", "at": now, "by": (current_user() or {}).get("_id")}],
+            "history": [*order.get("history", []), {"status": "FINAL", "at": now, "by": actor.get("_id")}],
+            "signature_snapshot": signature,
         })
-        final_record["signature_snapshot"] = capture_signature_snapshot(
-            current_user() or {}, current_app.config["UPLOAD_DIRECTORY"]
-        )
-        try:
-            validate_incentive_configuration(store, final_record, salesperson)
-        except IncentiveConfigurationError as exc:
-            return failure(str(exc), status=422, error="INCENTIVE_CONFIGURATION_REQUIRED", category_id=exc.category_id)
-        try:
-            final = store.insert_one("order_confirmations", final_record)
-        except Exception as exc:
-            # The unique source_order_id index is the cross-worker idempotency
-            # boundary. If another worker won the race, return its immutable
-            # snapshot rather than exposing a duplicate/500 to the caller.
-            if exc.__class__.__name__ == "DuplicateKeyError":
-                existing = store.find_one("order_confirmations", {"source_order_id": order_id})
-                if existing:
-                    return success(existing, "Order Confirmation already finalized")
-            raise
-        try:
-            incentive = create_incentive_for_order(store, final, salesperson)
-        except Exception:
-            store.delete_one("order_confirmations", {"_id": final.get("_id")})
-            current_app.logger.exception("final Order Confirmation incentive creation failed order_id=%s", order_id)
-            return failure("Order Confirmation could not be finalized because its incentive record failed.", status=503, error="INCENTIVE_CREATION_FAILED")
-        final = store.update_one("order_confirmations", {"_id": final.get("_id")}, {
-            "incentive_id": incentive.get("_id"), "incentive_status": incentive.get("status", "PENDING PAYMENT"),
-            "incentive_amount": incentive.get("gross_incentive_amount", 0),
-        }) or final
-        try:
-            final_version = _record_order_version(
-                store, final, actor=current_user() or {}, reason="Final order confirmation"
-            )
-            _archive_order_version(store, final, final_version)
-            _, final = _ensure_order_pdf(final)
-        except Exception:
-            current_app.logger.exception("final Order Confirmation PDF generation failed order_id=%s", order_id)
-        updated_order = store.update_one("orders", {"_id": order_id}, {
-            "final_oc_id": final.get("_id"), "finalized": True, "locked": True,
-            "lifecycle_state": "FINALIZED", "order_status": "FINALIZED", "finalized_at": now,
-            "finalized_by": (current_user() or {}).get("_id"), "finalization_id": final.get("_id"),
-        }) or order
-        quotation_id = str(order.get("quotation_id") or order.get("source_quotation_id") or "")
-        if quotation_id:
-            store.update_one("quotations", {"_id": quotation_id}, {
-                "converted_oc_id": final.get("_id"), "converted_oc_number": final.get("oc_number"),
-                "final_oc_id": final.get("_id"), "finalized_at": now,
-            })
-        final["source_order_id"] = updated_order.get("_id")
-        audit("order.finalized", "order_confirmation", str(final.get("_id")), {"source_order_id": order_id})
-        return success(final, "Order Confirmation finalized", 201)
+        return final
+
+    try:
+        outcome = publish_final(current_app.extensions["store"], order_id, actor, prepare)
+    except IncentiveConfigurationError as exc:
+        return failure(str(exc), status=422, error="INCENTIVE_CONFIGURATION_REQUIRED", category_id=exc.category_id)
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code, **({"details": exc.details} if exc.details is not None else {}))
+    final = outcome["final"]
+    from app.finance.effects import attempt_job
+    version = int(final.get("version") or 1)
+    results = [attempt_job(current_app._get_current_object(), f"{kind}:{final['commission_publication_id']}:{version}")
+        for kind in ("oc_pdf", "oc_archive")]
+    final = current_app.extensions["store"].find_one("order_confirmations", {"_id": final["_id"]}) or final
+    if any(result and result.get("status") != "completed" for result in results):
+        final = {**final, "document_warning": "Financial publication completed; document generation requires retry."}
+    return success(final, "Order Confirmation finalized" if outcome["created"] else "Order Confirmation already finalized", 201 if outcome["created"] else 200)
 
 
 @bp.patch("/orders/<order_id>")
@@ -1475,7 +1464,7 @@ def _update_order(order_id: str):
     if "status" in changes:
         history.append({"status": changes["status"], "at": utcnow(), "by": (current_user() or {}).get("_id")})
         changes["history"] = history
-    updated = store.update_one("orders", {"_id": order_id}, changes)
+    updated = _write_working_order(store, order, changes)
     # Payment rollup remains authoritative after an order amount or line edit.
     if updated:
         from app.finance.service import sync_order_payment_state
@@ -1551,9 +1540,9 @@ def _replace_working_order_items(store, order: dict, submitted: object) -> dict:
         "at": now, "by": (current_user() or {}).get("_id"), "before_total": before,
         "after_total": float((updated.get("totals") or {}).get("grand_total") or 0),
     }]
-    revised = store.update_one("orders", {"_id": order.get("_id")}, {
+    revised = _write_working_order(store, updated, {
         "history": history, "version": int(order.get("version") or 1) + 1,
-    }) or {**updated, "history": history, "version": int(order.get("version") or 1) + 1}
+    })
     version = _record_order_version(store, revised, actor=current_user() or {}, reason="Working order revised", previous_version_id=f"{order.get('_id')}-v{int(order.get('version') or 1):02d}")
     _archive_order_version(store, revised, version)
     return revised

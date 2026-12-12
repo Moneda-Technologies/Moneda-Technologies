@@ -3,7 +3,7 @@
   "product_types": [
     {
       "id": "blankets",
-      "name": "Printing Blankets",
+      "name": "Offset printing blankets",
       "description": "Configure blanket or underlay dimensions, format and barring.",
       "icon": "rectangle-horizontal",
       "sort_order": 1
@@ -17,7 +17,7 @@
     },
     {
       "id": "chemicals",
-      "name": "Chemicals & Maintenance",
+      "name": "Pressroom washing solution and fountain concentrates",
       "description": "Select press-room chemicals and complete container quantities.",
       "icon": "flask-conical",
       "sort_order": 3

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "names": {
+    "Offset": "Offset printing blankets",
+    "Strip Plate": "Aqueous/UV coating plates",
+    "Bar": "Aluminium, steel and special blanket bars",
+    "Calibrated blanket": "Calibrated blanket Underpacking paper",
+    "Polipack": "Calibrated adhesive/non adhesive polyester Underpacking",
+    "Chemical": "Pressroom washing solution and fountain concentrates",
+    "Roller": "Roller maintenance and conditioning products",
+    "Plotter": "Flatbed plotter/sample maker",
+    "AWC": "Blanket autowash cloth",
+    "Die punching": "Cutting and creasing rules",
+    "Inline": "Cutting, creasing, perforating litho rules",
+    "Cylinder": "Antimarking films/paper",
+    "Printing Blankets": "Offset printing blankets",
+    "Chemicals & Maintenance": "Pressroom washing solution and fountain concentrates"
+  }
+}

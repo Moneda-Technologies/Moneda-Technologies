@@ -1,0 +1,15 @@
+{
+  "repository": {
+    "admin": false,
+    "maintain": false,
+    "pull": true,
+    "push": true,
+    "triage": true
+  },
+  "environments": {
+    "total_count": 0,
+    "environments": []
+  },
+  "mongodb_archive_sha256": "39f0b72797f73e0909da3b454739d0f86bfcd5df436509f43d3df1aeeafc30e3",
+  "mongodb_archive_url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.17.zip"
+}

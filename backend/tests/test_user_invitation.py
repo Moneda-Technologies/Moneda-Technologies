@@ -134,7 +134,7 @@ def test_non_superadmin_cannot_assign_superadmin_role(app, authenticated):
     assert app.extensions["store"].find_one("users", {"username_normalized": "invited.user"}) is None
 
 
-def test_invited_user_uses_existing_customer_assignment_model(app, authenticated):
+def test_invited_user_uses_existing_customer_assignment_model(app, authenticated, sample_customers):
     response = authenticated.post("/api/v1/admin/users", json={
         **VALID_INVITATION,
         "customer_ids": ["customer-demo-1", "customer-demo-1"],

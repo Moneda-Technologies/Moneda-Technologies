@@ -4,8 +4,8 @@ from werkzeug.security import generate_password_hash
 
 
 def _login(client, user_id: str) -> None:
-    with client.session_transaction() as session:
-        session["user_id"] = user_id
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(client.application, client, user_id)
 
 
 def _user(store, user_id: str, role_id: str, *, customers: list[str] | None = None) -> dict:
@@ -100,6 +100,7 @@ def test_payment_summary_uses_authorized_final_ocs(app, client):
     _user(store, user_id, "user", customers=[customer_id])
     current = store.insert_one("order_confirmations", {
         "_id": "finance-summary-current-oc",
+        "currency": "EUR", "master_currency": "EUR", "eur_totals": {"grand_total": 200},
         "order_number": "MT-OC-SUMMARY-001",
         "record_type": "ORDER_CONFIRMATION",
         "source_order_id": "finance-summary-source-order",
@@ -110,13 +111,14 @@ def test_payment_summary_uses_authorized_final_ocs(app, client):
     })
     legacy = store.insert_one("orders", {
         "_id": "finance-summary-legacy-oc",
+        "currency": "EUR", "master_currency": "EUR", "eur_totals": {"grand_total": 100},
         "order_number": "MT-OC-SUMMARY-LEGACY",
         "customer_id": customer_id,
         "order_amount": 100,
         "totals": {"grand_total": 100},
         "status": "Pending",
     })
-    store.insert_one("payments", {"_id": "finance-summary-confirmed", "order_id": current["_id"], "customer_id": customer_id, "amount": 50, "status": "CONFIRMED"})
+    store.insert_one("payments", {"_id": "finance-summary-confirmed", "order_id": current["_id"], "customer_id": customer_id, "amount": 50, "currency": "EUR", "status": "CONFIRMED"})
     store.insert_one("payments", {"_id": "finance-summary-awaiting", "order_id": legacy["_id"], "customer_id": customer_id, "amount": 25, "status": "AWAITING SUPERADMIN CONFIRMATION"})
     _login(client, user_id)
     response = client.get("/api/v1/payments?limit=500")

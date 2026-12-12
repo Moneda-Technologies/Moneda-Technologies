@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from app.finance.calculation import CalculationError, percentage
+
 
 CLIENT_TYPES = ("WHOLESALER", "DEALER", "CUSTOMER")
 CUSTOMER_INCENTIVE_PERCENTAGES = tuple(index / 2 for index in range(1, 41))
@@ -50,12 +52,37 @@ def _incentive_rate(value: Any) -> float | None:
     if value is None or str(value).strip() == "":
         return None
     try:
-        rate = float(value)
-    except (TypeError, ValueError):
-        raise IncentiveConfigurationValidationError("Incentive rate must be numeric") from None
-    if rate < 0 or rate not in INCENTIVE_HALF_STEPS:
-        raise IncentiveConfigurationValidationError("Incentive rate must use 0.5% steps between 0% and 100%")
-    return rate
+        return float(percentage(value))
+    except CalculationError as exc:
+        raise IncentiveConfigurationValidationError(str(exc)) from None
+
+
+def _strict_choice(rows: list[dict], key, *, strict: bool) -> dict | None:
+    ordered = sorted(rows, key=key, reverse=True)
+    if strict and len(ordered) > 1 and key(ordered[0]) == key(ordered[1]):
+        raise IncentiveConfigurationValidationError("Ambiguous incentive configuration; resolve tied rules before calculating")
+    return ordered[0] if ordered else None
+
+
+def _validate_calculation_configuration(row: dict) -> None:
+    if row.get("scope") and str(row["scope"]).lower() not in {*INCENTIVE_CONFIGURATION_SCOPES, "client_type_category", "role", "global", "maximum"}:
+        raise IncentiveConfigurationValidationError("Unsupported incentive configuration scope")
+    if row.get("user_id") and row.get("recipient_user_id") and row["user_id"] != row["recipient_user_id"]:
+        raise IncentiveConfigurationValidationError("Conflicting commission recipient identities")
+    if str(row.get("status") or "ENABLED").upper() not in {*INCENTIVE_CONFIGURATION_STATUSES, "ACTIVE", "INACTIVE"}:
+        raise IncentiveConfigurationValidationError("Unsupported incentive configuration status")
+    boundaries = {}
+    for field in ("effective_from", "effective_to"):
+        if row.get(field):
+            try:
+                value = row[field]
+                if not isinstance(value, datetime):
+                    value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                boundaries[field] = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            except ValueError:
+                raise IncentiveConfigurationValidationError("Invalid incentive effective date; policy approval required") from None
+    if len(boundaries) == 2 and boundaries["effective_from"] > boundaries["effective_to"]:
+        raise IncentiveConfigurationValidationError("Invalid incentive effective date range")
 
 
 def _configuration_rate(row: dict[str, Any]) -> float | None:
@@ -176,7 +203,7 @@ def _rule_matches(
 def resolve_incentive_maximum(
     store: Any, *, recipient: dict[str, Any] | None, client_type: Any,
     category_id: str, customer_id: Any = None, product_id: Any = None,
-    allocation_type: str = "creator",
+    allocation_type: str = "creator", strict: bool = False,
 ) -> float | None:
     """Return the most-specific persisted incentive ceiling, if configured.
 
@@ -213,10 +240,9 @@ def resolve_incentive_maximum(
             str(row.get("updated_at") or row.get("created_at") or ""),
         )
 
-    maximum_rows.sort(key=specificity, reverse=True)
-    if not maximum_rows:
+    row = _strict_choice(maximum_rows, specificity, strict=strict)
+    if row is None:
         return None
-    row = maximum_rows[0]
     maximum = _incentive_rate(row.get("maximum_rate"))
     return maximum if maximum is not None else _configuration_rate(row)
 
@@ -224,7 +250,7 @@ def resolve_incentive_maximum(
 def resolve_incentive_configuration(
     store: Any, *, recipient: dict[str, Any] | None, client_type: Any,
     category_id: str, customer_id: Any = None, product_id: Any = None,
-    allocation_type: str = "creator", effective_date: Any = None,
+    allocation_type: str = "creator", effective_date: Any = None, strict: bool = False,
 ) -> dict[str, Any]:
     """Resolve an optional individual incentive without mutating history.
 
@@ -244,6 +270,12 @@ def resolve_incentive_configuration(
     customer_id = str(customer_id or "").strip() or None
     allocation_type = str(allocation_type or "creator").strip().lower()
     configs, _ = store.list("incentive_configurations", {}, limit=100_000)
+    if strict:
+        for row in configs:
+            if _configuration_matches(row, user_id=user_id, role_id=role_id, manager_role=manager_role,
+                                      client_type=client_type, category_id=category_id, product_id=product_id,
+                                      customer_id=customer_id, allocation_type=allocation_type):
+                _validate_calculation_configuration(row)
     configs = [row for row in configs if _effective_configuration(row, effective_date) and _configuration_matches(
         row, user_id=user_id, role_id=role_id, manager_role=manager_role,
         client_type=client_type, category_id=category_id, product_id=product_id,
@@ -264,10 +296,11 @@ def resolve_incentive_configuration(
         matches = [row for row in configs if _configuration_scope(row) == scope and matcher(row)]
         if not matches:
             continue
-        row = sorted(matches, key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)[0]
+        row = _strict_choice(matches, lambda item: str(item.get("updated_at") or item.get("created_at") or ""), strict=strict)
         status = _incentive_status(row.get("status"), default="ENABLED")
         if status == "DISABLED":
-            return {"eligible": True, "status": status, "rate": 0.0, "source": f"PERSON_{scope.upper()}", "rule_id": row.get("_id"), "maximum_rate": None}
+            return {"eligible": True, "status": status, "rate": 0.0, "source": f"PERSON_{scope.upper()}", "rule_id": row.get("_id"), "maximum_rate": None,
+                    "configuration_updated_at": row.get("updated_at"), "configuration_created_at": row.get("created_at")}
         if status in {"INHERIT", "NOT_CONFIGURED"}:
             continue
         selected, source = row, f"PERSON_{scope.upper()}"
@@ -278,12 +311,18 @@ def resolve_incentive_configuration(
     # backwards compatibility.  A non-empty map is an explicit allow-list;
     # omitted categories therefore do not silently inherit a role default.
     legacy_rates = recipient.get("incentive_rates")
+    if strict and legacy_rates is not None and not isinstance(legacy_rates, dict):
+        raise IncentiveConfigurationValidationError("Legacy incentive configuration must be a category map")
     legacy_values: list[float] = []
     if isinstance(legacy_rates, dict):
         for value in legacy_rates.values():
             try:
-                legacy_values.append(float(value))
+                if strict and _incentive_rate(value) is None:
+                    raise IncentiveConfigurationValidationError("Missing legacy incentive percentage")
+                legacy_values.append(_incentive_rate(value) if strict else float(value))
             except (TypeError, ValueError):
+                if strict:
+                    raise IncentiveConfigurationValidationError("Invalid legacy incentive percentage") from None
                 continue
     if selected is None and legacy_values and any(value != 0 for value in legacy_values):
         if category_id in legacy_rates:
@@ -293,6 +332,14 @@ def resolve_incentive_configuration(
             return {"eligible": True, "status": "NOT_CONFIGURED", "rate": None, "source": "NONE", "maximum_rate": None}
 
     rules, _ = store.list("incentive_rules", {}, limit=100_000)
+    if strict:
+        for row in rules:
+            if row.get("active") is not False and _configuration_matches(
+                row, user_id=user_id, role_id=role_id, manager_role=manager_role,
+                client_type=client_type, category_id=category_id, product_id=product_id,
+                customer_id=customer_id, allocation_type=allocation_type,
+            ):
+                _validate_calculation_configuration(row)
     applicable = [row for row in rules if _rule_matches(
         row, client_type=client_type, category_id=category_id, product_id=product_id,
         customer_id=customer_id, role_id=role_id, manager_role=manager_role,
@@ -304,8 +351,7 @@ def resolve_incentive_configuration(
             1 if str(row.get("recipient_role") or "*").lower() in {role_id, manager_role} else 0,
             str(row.get("updated_at") or row.get("created_at") or ""),
         )
-    applicable.sort(key=specificity, reverse=True)
-    rule = applicable[0] if applicable else None
+    rule = _strict_choice(applicable, specificity, strict=strict and selected is None)
     if selected is None and rule is not None:
         selected = rule
         source = "CUSTOMER_ROLE" if rule.get("customer_id") else "PRODUCT_ROLE" if rule.get("product_id") else "CATEGORY_ROLE" if rule.get("category_id") not in (None, "", "*") else "CLIENT_TYPE_ROLE" if rule.get("client_type") not in (None, "", "*") else "ROLE_DEFAULT"
@@ -321,7 +367,7 @@ def resolve_incentive_configuration(
     maximum = resolve_incentive_maximum(
         store, recipient=recipient, client_type=client_type,
         category_id=category_id, customer_id=customer_id,
-        product_id=product_id, allocation_type=allocation_type,
+        product_id=product_id, allocation_type=allocation_type, strict=strict,
     )
     if maximum is None:
         maximum = _incentive_rate(selected.get("maximum_rate"))
@@ -345,6 +391,8 @@ def resolve_incentive_configuration(
         "rule_id": selected.get("_id"), "maximum_rate": maximum,
         "incentive_base_type": selected.get("base") or selected.get("incentive_base_type") or "OC_NET_AMOUNT",
         "effective_from": selected.get("effective_from"), "effective_to": selected.get("effective_to"),
+        "configuration_updated_at": selected.get("updated_at"),
+        "configuration_created_at": selected.get("created_at"),
     }
 
 

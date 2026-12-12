@@ -3,7 +3,7 @@ import { companySelectionPage } from "../pages/company-selection";
 import { crmPage, remindersWorkspacePage } from "../pages/crm";
 import { customersPage } from "../pages/customers";
 import { dashboardPage } from "../pages/dashboard";
-import { bankingPage, paymentsPage, incentivesPage, customerIncentivesPage, creditNotesPage, customerCreditsPage } from "../pages/finance";
+import { bankingPage, paymentsPage, creditNotesPage, customerCreditsPage } from "../pages/finance";
 import { companiesPage, usersPage, adminPage, settingsPage, profilePage, myBankDetailsPage } from "../pages/management";
 import { ordersPage } from "../pages/orders";
 import { cartPage, quotationPreparationPage, quotationPreviewPage, quotationsPage } from "../pages/quotations";
@@ -12,6 +12,7 @@ import { accountPriceListsPage } from "../pages/account-price-lists";
 import { activityPage, customerAssignmentsPage, rolesPermissionsPage } from "../pages/access-management";
 import { PageFactory } from "../router";
 import { devicesWorkspace } from "../pages/devices";
+import { commissionWorkspace } from "../pages/commission-workspace";
 import type { Company, Currency, Customer, User } from "../types/domain";
 
 export interface AppState {
@@ -111,12 +112,14 @@ export const routes: Record<string, PageFactory> = {
   "/order-confirmations": () => ordersPage("final"),
   "/banking": bankingPage,
   "/payments": paymentsPage,
-  "/incentives": incentivesPage,
-  "/incentives/overview": incentivesPage,
-  "/incentives/rules": incentivesPage,
-  "/incentives/user": incentivesPage,
-  "/incentives/payouts": incentivesPage,
-  "/incentives/customer": customerIncentivesPage,
+  "/incentives": () => commissionWorkspace("overview"),
+  "/incentives/overview": () => commissionWorkspace("overview"),
+  "/incentives/rules": () => commissionWorkspace("rules"),
+  "/incentives/user": () => commissionWorkspace("allocations"),
+  "/incentives/allocations": () => commissionWorkspace("allocations"),
+  "/incentives/settlements": () => commissionWorkspace("settlements"),
+  "/incentives/payouts": () => commissionWorkspace("settlements"),
+  "/incentives/customer": () => commissionWorkspace("allocations"),
   "/credit-notes": creditNotesPage,
   "/customer-credits": customerCreditsPage,
   "/crm": crmPage,

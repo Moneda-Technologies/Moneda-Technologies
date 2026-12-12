@@ -5,6 +5,7 @@ import { statusBadge } from "../components/page";
 import { toast } from "../components/toast";
 import { customerTypeLabel } from "../config/businessConfig";
 import { emptyState, escapeHtml } from "../utils/dom";
+import { appStore } from "../state/store";
 
 type BusinessRuleType = "user" | "manager_team" | "manager_creator";
 interface ProductType { id: string; name: string }
@@ -33,6 +34,7 @@ interface ConfiguratorData {
 }
 
 const rateValue = (selected: number | null | undefined) => Number.isFinite(Number(selected)) ? String(Number(selected)) : "0";
+const savedRateText = (value: unknown) => value === null || value === undefined ? "Not configured" : `${String(value)}%`;
 
 function incentiveStatusLabel(value: unknown): string {
   return String(value || "INHERIT").trim().toUpperCase().replaceAll("_", " ");
@@ -57,6 +59,7 @@ function incentiveRateText(value: unknown, status: unknown): string {
 }
 
 function openIndividualEditor(configuration: Record<string, unknown>, onSaved: () => Promise<void>): void {
+  if (appStore.state.user?.role_id !== "superadmin") { toast("Individual rate changes require a Superadmin"); return; }
   const userId = String(configuration.user_id || configuration.recipient_user_id || "");
   if (!userId) {
     toast("This incentive configuration is missing its user reference");
@@ -85,6 +88,7 @@ function openIndividualEditor(configuration: Record<string, unknown>, onSaved: (
     event.preventDefault();
     const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
     const error = content.querySelector<HTMLElement>("[data-individual-error]");
+    if (!window.confirm("Save this fixed rate configuration for future Order Confirmations? Historical calculations will remain unchanged.")) return;
     if (submit) submit.disabled = true;
     try {
       const nextStatus = statusField?.value || "INHERIT";
@@ -189,6 +193,7 @@ function openGroupEditor(data: ConfiguratorData, group: IncentiveRuleGroup): voi
     const form = event.currentTarget as HTMLFormElement;
     const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     const error = content.querySelector<HTMLElement>("[data-incentive-row-error]");
+    if (!window.confirm("Save these fixed product rates for future Order Confirmations? Historical calculations will remain unchanged.")) return;
     submit.disabled = true;
     try {
       const values = new FormData(form);
@@ -238,6 +243,10 @@ function openAddIncentiveRule(data: ConfiguratorData, onSaved: () => Promise<voi
   const dialog = openModal("Add Incentive Rule", content, "wide");
   const form = content.querySelector<HTMLFormElement>("[data-add-incentive-rule]")!;
   const recipientType = form.elements.namedItem("recipient_type") as HTMLSelectElement;
+  if (appStore.state.user?.role_id !== "superadmin") {
+    recipientType.value = "role";
+    recipientType.querySelector<HTMLOptionElement>('option[value="person"]')!.disabled = true;
+  }
   const eligible = form.elements.namedItem("eligible") as HTMLSelectElement;
   const rate = form.elements.namedItem("rate") as HTMLInputElement;
   const syncFields = () => {
@@ -265,6 +274,7 @@ function openAddIncentiveRule(data: ConfiguratorData, onSaved: () => Promise<voi
       if (error) error.textContent = "Rate must be between 0% and 100% in 0.5% steps.";
       return;
     }
+    if (!window.confirm("Save this rule for future Order Confirmations? Existing commission snapshots will remain unchanged.")) return;
     submit.disabled = true;
     try {
       const clientType = String(values.get("client_type") || "*");
@@ -331,6 +341,10 @@ export async function renderIncentiveConfigurator(_page: HTMLElement, body: HTML
     <section class="incentive-product-configurations" aria-labelledby="incentive-rules-heading"><div data-product-rule-list></div></section>
   </section>`;
   const filterPanel = body.querySelector<HTMLElement>(".incentive-configurator-filters");
+  const effective = document.createElement("section");
+  effective.className = "commission-effective";
+  effective.setAttribute("data-effective-rates", "");
+  body.querySelector(".incentive-configuration-panels")?.before(effective);
   if (filterPanel) {
     filterPanel.querySelector("select[data-rule-client]")?.parentElement?.classList.add("incentive-mobile-primary-filter");
     const filterBar = document.createElement("div");
@@ -357,6 +371,18 @@ export async function renderIncentiveConfigurator(_page: HTMLElement, body: HTML
     const host = body.querySelector<HTMLElement>("[data-product-rule-list]");
     if (!host) return;
     const filter = filters();
+    const effectiveHost = body.querySelector<HTMLElement>("[data-effective-rates]");
+    if (effectiveHost) {
+      const people = activeView === "users" ? data.users : data.managers;
+      const rows = people.flatMap(person => {
+        const manager = person.manager as Record<string, unknown> | undefined;
+        const configurations = (person.configurations || []) as Record<string, unknown>[];
+        return configurations.filter(c => c.customer_type === filter.customerType && (!filter.product || c.product_type_id === filter.product)
+          && (!filter.search || String(person.name ?? person.email ?? "").toLowerCase().includes(filter.search)))
+          .map(c => `<tr><td data-label="Recipient">${escapeHtml(String(person.name ?? person.email ?? person._id))}</td><td data-label="Product">${escapeHtml(String(c.product_type_name))}</td><td data-label="Fixed rate">${escapeHtml(savedRateText(activeView === "users" ? c.user_rate : c.creator_rate))}</td><td data-label="Connected manager">${escapeHtml(String(activeView === "users" ? manager?.name ?? "Unassigned" : "Own team allocation"))}</td><td data-label="Manager rate">${escapeHtml(savedRateText(activeView === "users" ? c.manager_team_rate : c.team_rate))}</td></tr>`);
+      });
+      effectiveHost.innerHTML = `<h3>Effective saved fixed percentages</h3><p class="form-hint">Resolved by the backend for this customer type and product. Employee and manager rates are additive. Individual changes require Superadmin; existing Admin rule permissions remain unchanged.</p><div class="commission-table"><table><thead><tr><th>Recipient</th><th>Product</th><th>Creator fixed rate</th><th>Connected manager</th><th>Manager team rate</th></tr></thead><tbody>${rows.join("") || '<tr><td colspan="5">No matching recipients.</td></tr>'}</tbody></table></div>`;
+    }
     body.querySelectorAll<HTMLButtonElement>("[data-rule-view]").forEach((button) => {
       const selected = button.dataset.ruleView === activeView;
       button.classList.toggle("button-dark", selected);
@@ -404,6 +430,7 @@ export async function renderIncentiveConfigurator(_page: HTMLElement, body: HTML
     if (individualHost) {
       individualHost.innerHTML = `<section class="incentive-config-subpanel"><div class="incentive-product-rule-heading"><div><span class="eyebrow">Individual configurations</span><h3>Optional employee incentives</h3><p>Configure an individual override, inherit the applicable default, or disable the allocation.</p></div><span class="incentive-rule-count">${individualRows.length} ${individualRows.length === 1 ? "configuration" : "configurations"}</span></div>${individualRows.length ? `<div class="data-table incentive-configuration-table"><table><thead><tr><th>User</th><th>Role</th><th>Allocation</th><th>Scope</th><th>Rate</th><th>Maximum</th><th>Status</th><th>Actions</th></tr></thead><tbody>${individualRows.map((row, index) => `<tr><td><strong>${escapeHtml(String(row.user_name || row.user_email || row.user_id || "Unknown user"))}</strong><small>${escapeHtml(String(row.user_email || row.user_id || ""))}</small></td><td>${escapeHtml(String(row.recipient_role || row.role || "—").replaceAll("_", " "))}</td><td>${escapeHtml(String(row.allocation_type || "creator").replaceAll("_", " "))}</td><td>${escapeHtml(incentiveScopeLabel(row))}</td><td><strong>${escapeHtml(incentiveRateText(row.rate, row.status))}</strong></td><td>${row.maximum_rate === null || row.maximum_rate === undefined ? "—" : `${escapeHtml(String(row.maximum_rate))}%`}</td><td>${statusBadge(incentiveStatusLabel(row.status))}</td><td><button type="button" class="button button-quiet incentive-logical-edit-button" data-individual-edit="${index}"><i data-lucide="pencil"></i>Edit</button></td></tr>`).join("")}</tbody></table></div>` : emptyState("user-cog", "No individual configurations", "No employee-specific incentive overrides match the current filters.")}</section>`;
       individualHost.querySelectorAll<HTMLButtonElement>("[data-individual-edit]").forEach((button) => {
+        if (appStore.state.user?.role_id !== "superadmin") { button.disabled = true; button.textContent = "Superadmin only"; }
         const row = individualRows[Number(button.dataset.individualEdit)];
         if (row) button.addEventListener("click", () => openIndividualEditor(row, async () => { await reload?.(); }));
       });

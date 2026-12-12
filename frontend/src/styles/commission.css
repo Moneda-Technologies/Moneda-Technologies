@@ -1,0 +1,74 @@
+.commission-workspace { min-width: 0; }
+.commission-workspace .page-body { display: grid; gap: 20px; }
+.commission-tabs { display: flex; gap: 6px; padding: 6px; background: var(--text); border-radius: var(--radius); flex-wrap: wrap; }
+.commission-tabs a { color: #fff; padding: 11px 18px; border-radius: 7px; text-decoration: none; font-weight: 600; }
+.commission-tabs a[aria-current] { background: var(--brand-yellow); color: #171817; }
+.commission-workspace [data-workspace], .commission-workspace [data-results] { display: grid; gap: 20px; min-width: 0; }
+.commission-workspace .panel { padding: 24px; min-width: 0; }
+.commission-workspace .button-quiet { width: auto; justify-content: center; }
+.commission-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: end; }
+.commission-filters label, .commission-reference-filters label { display: grid; gap: 7px; font-size: .875rem; font-weight: 600; }
+.commission-filters input, .commission-filters select { width: 100%; min-width: 0; }
+.commission-search { grid-column: span 2; }
+.commission-filters details { grid-column: 1 / -1; }
+.commission-filters summary, .commission-summary > summary { cursor: pointer; font-weight: 600; padding-block: 6px; }
+.commission-reference-filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin-top: 14px; }
+.commission-filter-actions, .commission-pagination, .commission-pagination > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.commission-filter-actions { grid-column: 1 / -1; }
+.commission-report-status { font-size: .8125rem; color: var(--text-muted); min-height: 22px; }
+.commission-account-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 310px),1fr)); gap: 20px; }
+.commission-account h2 { font-size: 1.1rem; }
+.commission-section-head { display: flex; justify-content: space-between; gap: 20px; align-items: start; margin-bottom: 20px; }
+.commission-section-head h2 { margin: 5px 0; }
+.commission-section-head p, .commission-history p { color: var(--text-muted); font-size: .875rem; margin: 8px 0 0; }
+.commission-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 20px; margin: 0; }
+.commission-metrics dt { color: var(--text-muted); font-size: .8125rem; margin-bottom: 5px; }
+.commission-metrics dd { margin: 0; font-size: 1rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.commission-available { grid-column: 1 / -1; border-top: 2px solid var(--brand-yellow); padding-top: 16px; }
+.commission-policy-note { display: flex; align-items: start; gap: 12px; padding: 16px 20px; border: 1px solid var(--border); border-left: 3px solid var(--brand-yellow); background: var(--surface-secondary); border-radius: 8px; }
+.commission-policy-note svg { flex-shrink: 0; width: 20px; }
+.commission-policy-note p { margin: 0; font-size: .875rem; line-height: 1.65; }
+.commission-summary .commission-account-grid { margin-top: 18px; }
+.commission-table { width: 100%; overflow-x: auto; }
+.commission-table table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.commission-table th { text-align: left; color: var(--text-muted); font-size: .75rem; letter-spacing: .03em; background: var(--surface-secondary); }
+.commission-table th, .commission-table td { padding: 16px 12px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; max-width: 260px; }
+.commission-table small { display: block; color: var(--text-muted); margin-top: 5px; }
+.commission-table .button { min-height: 36px; padding: 8px 12px; font-size: .8125rem; margin-bottom: 5px; }
+.commission-money { font-variant-numeric: tabular-nums; }
+.commission-state { display: inline-block; padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-secondary); font-size: .75rem; font-weight: 600; }
+.commission-pagination { justify-content: space-between; margin-top: 18px; color: var(--text-muted); font-size: .8125rem; }
+.commission-detail { display: grid; gap: 20px; }
+.commission-detail-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px; margin: 0; }
+.commission-detail-list dt { color: var(--text-muted); font-size: .8125rem; margin-bottom: 5px; }
+.commission-detail-list dd { margin: 0; overflow-wrap: anywhere; }
+.commission-timeline { list-style: none; padding: 0; margin: 0; }
+.commission-timeline li { border-left: 2px solid var(--brand-yellow); margin: 0 0 12px; padding: 4px 0 4px 16px; overflow-wrap: anywhere; }
+.commission-timeline small, .commission-timeline code { display: block; font-size: .8125rem; color: var(--text-muted); margin-top: 6px; }
+.commission-action-form { display: grid; gap: 18px; }
+.commission-action-form .button-quiet { width: auto; justify-content: center; }
+.commission-action-form > p { margin: 0; }
+.commission-confirm { display: flex !important; align-items: start; gap: 10px; line-height: 1.6; }
+.commission-confirm input { flex: 0 0 18px; width: 18px; margin-top: 4px; }
+.commission-history ul { padding-left: 18px; line-height: 1.7; overflow-wrap: anywhere; }
+.commission-effective { margin-block: 20px; }
+@media (max-width: 1000px) {
+  .commission-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .commission-reference-filters { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .commission-workspace .panel { padding: 18px; }
+  .commission-tabs a { flex: 1 1 40%; text-align: center; padding: 10px 8px; font-size: .8125rem; }
+  .commission-filters { grid-template-columns: 1fr; }
+  .commission-search { grid-column: auto; }
+  .commission-section-head { flex-direction: column; }
+  .commission-table, .commission-table table, .commission-table tbody, .commission-table tr, .commission-table td { display: block; width: 100%; max-width: none; }
+  .commission-table { overflow: visible; }
+  .commission-table thead { display: none; }
+  .commission-table tr { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 16px; padding: 6px 12px; }
+  .commission-table td { display: grid; grid-template-columns: minmax(90px,.7fr) minmax(0,1.3fr); gap: 6px 12px; padding: 11px 0; }
+  .commission-table td:before { content: attr(data-label); color: var(--text-muted); font-size: .75rem; }
+  .commission-table td small { grid-column: 2; margin: 0; }
+  .commission-table td:last-child { border-bottom: 0; }
+  .commission-detail-list { grid-template-columns: 1fr; }
+}

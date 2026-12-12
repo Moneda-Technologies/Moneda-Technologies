@@ -1,23 +1,83 @@
-name: Deploy Moneda Calculator
-
+name: Manually release validated Moneda images
 on:
-  push:
-    branches:
-      - main
-
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full lowercase 40-character commit SHA on main; never a branch name
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: moneda-production
+  cancel-in-progress: false
 jobs:
-  deploy:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
+  release-gates:
+    needs: validate
     runs-on: ubuntu-latest
-
     steps:
-      - name: Deploy to VPS
-        uses: appleboy/ssh-action@v1.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            cd /opt/apps/moneda/calculator
-            chmod +x deploy.sh
-            ./deploy.sh
-
+          ref: ${{ needs.validate.outputs.source_sha }}
+          persist-credentials: false
+      - name: Require reviewed real Mongo, target/restore and rollback evidence
+        run: python3 scripts/release.py gates docs/audit/moneda-release-gates.json
+  production:
+    needs: [validate, release-gates]
+    if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOYMENT_ENABLED == 'true'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.validate.outputs.artifact_name }}
+          path: bundle
+      - name: Verify artifact against trusted validation job output before executing it
+        env:
+          MANIFEST_HASH: ${{ needs.validate.outputs.manifest_hash }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          printf '%s  bundle/manifest.json\n' "$MANIFEST_HASH" | sha256sum --check --status
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          root=Path('bundle'); manifest=json.loads((root/'manifest.json').read_text())
+          for name, expected in manifest['files'].items():
+              if name != Path(name).name or (root/name).is_symlink(): raise SystemExit("Unsafe artifact path")
+              with (root/name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != expected: raise SystemExit("Artifact integrity failed")
+          PY
+          python3 bundle/release.py verify bundle "$SOURCE_SHA"
+      - name: Transfer verified bundle and run the fixed release controller
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          COMPOSE_PROJECT: ${{ vars.VPS_COMPOSE_PROJECT }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          MANIFEST_HASH: ${{ needs.validate.outputs.manifest_hash }}
+        run: |
+          set -euo pipefail
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ && "$COMPOSE_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
+          [[ -n "$VPS_SSH_KEY" && -n "$VPS_KNOWN_HOSTS" ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$MANIFEST_HASH" =~ ^[0-9a-f]{64}$ ]]
+          keydir=$(mktemp -d)
+          trap 'rm -f "$keydir/key" "$keydir/known_hosts"; rmdir "$keydir"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$keydir/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$keydir/known_hosts"
+          chmod 600 "$keydir/key" "$keydir/known_hosts"
+          target="$VPS_USER@$VPS_HOST"
+          release="/opt/apps/moneda/calculator/releases/$SOURCE_SHA-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          opts=(-i "$keydir/key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$keydir/known_hosts")
+          ssh "${opts[@]}" "$target" "test -d /opt/apps/moneda/calculator/releases && mkdir '$release'"
+          scp "${opts[@]}" bundle/* "$target:$release/"
+          ssh "${opts[@]}" "$target" "bash '$release/deploy.sh' '$release' '$SOURCE_SHA' '$MANIFEST_HASH' '$COMPOSE_PROJECT'"

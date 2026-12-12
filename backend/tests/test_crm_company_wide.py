@@ -1,4 +1,4 @@
-def test_crm_is_company_wide_without_selected_customer_and_resolves_identity(app, authenticated):
+def test_crm_is_company_wide_without_selected_customer_and_resolves_identity(app, authenticated, sample_customers):
     store = app.extensions["store"]
     store.insert_one("leads", {
         "_id": "crm-linked", "customer_id": "customer-demo-1", "owner_user_id": "user-demo-admin",
@@ -20,7 +20,7 @@ def test_crm_is_company_wide_without_selected_customer_and_resolves_identity(app
     assert all(row["owner_initials"] != "E7" for row in rows.values())
 
 
-def test_crm_customer_filter_and_lead_creation_do_not_require_header_context(app, authenticated):
+def test_crm_customer_filter_and_lead_creation_do_not_require_header_context(app, authenticated, sample_customers):
     store = app.extensions["store"]
     store.insert_one("leads", {
         "_id": "crm-filtered", "customer_id": "customer-demo-1", "owner_user_id": "user-demo-admin",
@@ -36,7 +36,7 @@ def test_crm_customer_filter_and_lead_creation_do_not_require_header_context(app
     assert created.json["data"]["owner_user_id"] == "user-demo-admin"
 
 
-def test_crm_ignores_header_customer_by_default(app, authenticated):
+def test_crm_ignores_header_customer_by_default(app, authenticated, sample_customers):
     store = app.extensions["store"]
     store.insert_one("leads", {
         "_id": "crm-header-customer", "customer_id": "customer-demo-1", "owner_user_id": "user-demo-admin",
@@ -53,7 +53,7 @@ def test_crm_ignores_header_customer_by_default(app, authenticated):
     assert {"crm-header-customer", "crm-other-customer"}.issubset(ids)
 
 
-def test_crm_reminders_ignore_header_customer_by_default(app, authenticated):
+def test_crm_reminders_ignore_header_customer_by_default(app, authenticated, sample_customers):
     store = app.extensions["store"]
     store.insert_one("reminders", {
         "_id": "crm-reminder-header-customer", "customer_id": "customer-demo-1",

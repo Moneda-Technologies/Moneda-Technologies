@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.finance.service import create_incentive_for_order
+import pytest
+
+from app.finance.service import IncentiveConfigurationError, create_incentive_for_order
 from app.finance.bank_details import can_edit_bank_details, can_view_bank_details
 from app.services.seed import ensure_business_logic_schema
 from app.services.business_logic import customer_ids_for_user, normalize_client_type, resolve_incentive_rate
@@ -100,7 +102,7 @@ def test_user_order_allocates_configured_manager_incentive(app):
     assert {line["recipient_user_id"] for line in created["incentive_lines"]} == {user["_id"], manager["_id"]}
 
 
-def test_manager_created_order_without_rule_snapshots_zero_rate(app):
+def test_manager_created_order_without_rule_fails_before_saving(app):
     store = app.extensions["store"]
     manager = store.insert_one("users", {
         "_id": "manager-created", "name": "Manager", "email": "manager-created@monedatechnologies.com",
@@ -112,11 +114,9 @@ def test_manager_created_order_without_rule_snapshots_zero_rate(app):
         "customer_id": "customer-demo-1", "client_type_at_creation": "WHOLESALER", "order_amount": 100.0,
         "products_snapshot": [{"product_id": product.get("_id", "mtech-mpack"), "category_id": "mpacks", "line_total": 100.0}],
     }
-    created = create_incentive_for_order(store, order, manager)
-    assert created["gross_incentive_amount"] == 0.0
-    assert created["incentive_lines"][0]["recipient_user_id"] == manager["_id"]
-    assert created["incentive_lines"][0]["incentive_rate_snapshot"] == 0.0
-    assert created["incentive_lines"][0]["incentive_eligible_snapshot"] is False
+    with pytest.raises(IncentiveConfigurationError, match="Missing commission configuration"):
+        create_incentive_for_order(store, order, manager)
+    assert store.count("incentives", {"order_id": order["_id"]}) == 0
 
 
 def test_incentive_rule_priority_prefers_customer_then_type(app):
@@ -258,9 +258,8 @@ def test_user_cannot_read_or_modify_incentive_configuration(app, client):
         "email": "restricted@monedatechnologies.com", "role_id": "user",
         "active": True, "device_access_mode": "any_authorized_device",
     })
-    with client.session_transaction() as user_session:
-        user_session["user_id"] = user["_id"]
-        user_session["role_id"] = "user"
+    from auth_helpers import seed_authenticated_session
+    seed_authenticated_session(app, client, user["_id"])
     assert client.get("/api/v1/admin/incentive-configurator").status_code == 403
     assert client.post("/api/v1/admin/incentive-rules", json={
         "allocation_type": "creator", "client_type": "DEALER",

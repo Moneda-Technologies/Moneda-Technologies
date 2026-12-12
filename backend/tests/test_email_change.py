@@ -17,7 +17,12 @@ def signed_in(app, client, user_id="email-change-user"):
         "role_id": "user", "active": True, "email_verified": True,
         "customer_ids": [], "customer_company_ids": [], "company_ids": [],
     })
+    from auth_helpers import approve_pending_device
     _login, response = complete_password_otp_login(app, client, user_id, "Secure123")
+    if response.json["data"]["next_step"] == "device-approval-pending":
+        device = app.extensions["store"].find_one("devices", {"user_id": user_id})
+        approve_pending_device(app, device)
+        _login, response = complete_password_otp_login(app, client, user_id, "Secure123")
     assert response.status_code == 200
 
 

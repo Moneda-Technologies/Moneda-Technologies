@@ -1,0 +1,89 @@
+name: Validate Moneda release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+    outputs:
+      source_sha:
+        value: ${{ jobs.validate.outputs.source_sha }}
+      artifact_name:
+        value: ${{ jobs.validate.outputs.artifact_name }}
+      manifest_hash:
+        value: ${{ jobs.validate.outputs.manifest_hash }}
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      source_sha: ${{ steps.identity.outputs.sha }}
+      artifact_name: ${{ steps.bundle.outputs.name }}
+      manifest_hash: ${{ steps.bundle.outputs.manifest_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate immutable identity and main ancestry for release calls
+        id: identity
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          if [[ -n "$REQUESTED_SHA" ]]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ && "$sha" == "$REQUESTED_SHA" ]]
+            git merge-base --is-ancestor "$sha" origin/main
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Release tooling tests and syntax
+        run: |
+          bash -n deploy.sh
+          python3 -m unittest discover -s scripts/tests -v
+          python3 -m compileall -q backend scripts/release.py
+          git diff --check
+      - name: Build exact backend image
+        env:
+          SOURCE_SHA: ${{ steps.identity.outputs.sha }}
+        run: docker build --label "org.opencontainers.image.revision=$SOURCE_SHA" -f docker/backend.Dockerfile -t "moneda-release-backend:$SOURCE_SHA" .
+      - name: Run all backend tests in the built image with no network
+        env:
+          SOURCE_SHA: ${{ steps.identity.outputs.sha }}
+        run: docker run --rm --network none --entrypoint python "moneda-release-backend:$SOURCE_SHA" backend/release_checks.py
+      - name: Frontend unit tests, TypeScript and production image build
+        if: ${{ !cancelled() }}
+        env:
+          SOURCE_SHA: ${{ steps.identity.outputs.sha }}
+        run: |
+          test -n "$SOURCE_SHA"
+          docker build --label "org.opencontainers.image.revision=$SOURCE_SHA" -f docker/frontend.Dockerfile -t "moneda-release-frontend:$SOURCE_SHA" .
+      - name: Package only successfully validated images
+        id: bundle
+        env:
+          SOURCE_SHA: ${{ steps.identity.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          docker save "moneda-release-backend:$SOURCE_SHA" "moneda-release-frontend:$SOURCE_SHA" | gzip > bundle/images.tar.gz
+          cp deploy.sh bundle/
+          cp scripts/release.py bundle/
+          cp docker/release.compose.json bundle/
+          cp docs/audit/moneda-release-gates.json bundle/release-gates.json
+          python3 scripts/release.py manifest bundle "$SOURCE_SHA"
+          python3 scripts/release.py verify bundle "$SOURCE_SHA"
+          echo "name=moneda-$SOURCE_SHA-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "manifest_hash=$(sha256sum bundle/manifest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 30
