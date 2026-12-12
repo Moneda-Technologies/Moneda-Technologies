@@ -1,60 +1,72 @@
-# Repository cleanup and delivery summary
+# Documentation cleanup summary
 
-Date: 2026-12-12. Existing main branch.
+Date: 2026-12-12. Main branch. This replaces the earlier conservative cleanup summary.
 
-## Deleted files
+## Reviewed removal list
 
-None. Inspection found no safely disposable versionable files. No obsolete status was inferred from a filename or batch number.
+Each document was read and checked for active consumers. Historical cross-links alone do not justify retention. Unique current conclusions, recovery instructions and limitations are consolidated in the final commission closure report before removal.
 
-## Candidates inspected and retained
-
-| Files | Reason retained |
+| Deleted file | Reason |
 | --- | --- |
-| docs/audit/moneda-commission-step*-*.md and moneda-commission-system-*.md | The initial audit links to the investigation, flowcharts, proposal and plan. They preserve business-contract and calculation provenance. |
-| docs/audit/moneda-commission-remediation-*.md, Batch 3 and Batch 5 reports | The final report consolidates their findings and baseline comparisons. They retain distinct before/after evidence, decisions and limitations. |
-| docs/audit/release-acceptance-evidence/backend.txt, focused.txt and baseline-comparison.json | Exact historical failures support the final report's classification and fixture corrections. They are explicitly referenced. |
-| prior-final-backend.txt and current-final-backend.txt | Distinct 1,352-case and 1,361-case executions, referenced by the final report. Similar progress output is not a duplicate execution. |
-| MongoDB runtime output, inert harness sources and environment.json | Genuine replica-set topology, archive checksum, rollback/concurrency/failure evidence and reproducibility. |
-| Remaining release evidence and final validation report | Supports commission closure and the separately deferred isolated container acceptance. |
-| Package __init__.py files, .gitkeep files and favicon assets | Identical bytes have distinct required package, directory or browser entry-point purposes. |
-| Existing output/security and production-data-dependency artifacts | Purpose is security/incident provenance. Preserved without deletion or staging. |
+| `docs/audit/moneda-architecture-audit.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-commission-batch3-release-validation-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-batch5-mongodb-transaction-validation-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch1-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch10-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch11-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch12-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch13-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch2-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch4a-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch6-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch7-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch8-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-remediation-batch9-report.md` | Intermediate findings and run status superseded. Current controls, recovery procedure and remaining limits consolidated in final report. |
+| `docs/audit/moneda-commission-step1-audit.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step1-implementation-plan.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step2-calculation-report.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step3-lifecycle-report.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step4-ledger-report.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step5-settlement-report.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-step6-ui-validation-report.md` | Development-step audit/plan/result superseded by validated safeguards, current test evidence and closure. |
+| `docs/audit/moneda-commission-system-current-state.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-commission-system-flowcharts.md` | Old implementation diagram or unapproved proposal. Current supported policy retained in final report. |
+| `docs/audit/moneda-commission-system-redesign-proposal.md` | Old implementation diagram or unapproved proposal. Current supported policy retained in final report. |
+| `docs/audit/moneda-feature-test-matrix.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-improvement-roadmap.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-performance-audit.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-phase-a-task-1-completion.md` | Completed privilege-boundary implementation history. Enforced rules consolidated; source/tests retained. |
+| `docs/audit/moneda-security-audit.md` | Older assessment. Account authority summary consolidated; incident and recovery evidence remain in docs/security. |
+| `docs/audit/moneda-system-overview.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
+| `docs/audit/moneda-ui-ux-audit.md` | Superseded static investigation, proposed roadmap or quality checklist. Current operating guidance and unresolved measurement limits consolidated. |
 
-Environment files, uploads, generated PDFs, logs, caches and dependencies are excluded from delivery. No cache candidate existed at the inspected root/backend pytest cache paths. Previously documented temporary directories outside the repository remain untouched after the earlier automatic cleanup rejection.
+## Exact retained audit files
 
-## Delivery scope
+- `docs/audit/moneda-commission-final-release-readiness-report.md`
+- `docs/audit/moneda-release-gates.json`
+- `docs/audit/release-acceptance-evidence/backend.txt`
+- `docs/audit/release-acceptance-evidence/baseline-comparison.json`
+- `docs/audit/release-acceptance-evidence/browser.txt`
+- `docs/audit/release-acceptance-evidence/build.txt`
+- `docs/audit/release-acceptance-evidence/commands.txt`
+- `docs/audit/release-acceptance-evidence/current-final-backend.txt`
+- `docs/audit/release-acceptance-evidence/environment.json`
+- `docs/audit/release-acceptance-evidence/focused-mongo-harness.py.txt`
+- `docs/audit/release-acceptance-evidence/focused-mongo-runtime.txt`
+- `docs/audit/release-acceptance-evidence/focused.txt`
+- `docs/audit/release-acceptance-evidence/frontend.txt`
+- `docs/audit/release-acceptance-evidence/mongo-harness.py.txt`
+- `docs/audit/release-acceptance-evidence/mongo.txt`
+- `docs/audit/release-acceptance-evidence/prior-final-backend.txt`
+- `docs/audit/release-acceptance-evidence/remote-workflow.txt`
+- `docs/audit/release-acceptance-evidence/safe-commission-validation.txt`
+- `docs/audit/release-acceptance-evidence/safe-deployment-configuration.json`
+- `docs/audit/release-acceptance-evidence/tooling.txt`
 
-Deliver the reviewed commission engine/lifecycle/ledger/settlement safeguards, startup repair controls, financial UI/tests, manual deployment/CI controls, catalogue terminology/TDS support and their documentation/evidence. Retain the final closure status and deferred isolated release/rollback/restore acceptance.
+Evidence logs, JSON metadata and inert harness sources remain byte-identical. The release-gate JSON and its authoritative report dependency remain at their existing paths. Current API, architecture, catalogue, authentication, security/incident and provider operating documentation outside docs/audit remains unchanged.
 
-The unrelated existing edit in templates/quotation/quotation.html changes display:flex to display:fl+ex. It is preserved in the working tree and deliberately excluded from this commit. No user edit is discarded.
+Application files, tests, required data, deployment scripts and configuration are preserved. The unrelated quotation-template edit remains local and excluded from staging. No production access or deployment is authorized.
 
-## Validation and safety
+Validation and commit outcome are reported with delivery. No new audit or remediation batch is introduced.
 
-Application/test/config hashes match the tree with retained evidence of 1,361 full backend passes and the later 706-case commission/baseline passes. A delivery check reruns catalogue/TDS tests, deployment tooling, frontend unit tests and TypeScript/build. Git diff whitespace and selected-file credential/path checks are required before committing. No environment files, production data exports, credentials or binary temporary artifacts are selected. Secret-pattern and literal-assignment inspections found no unexplained candidates.
-
-The deployment workflow is manually disabled. The local replacement uses manual SHA dispatch rather than push deployment. The push may run validation CI, which has no production deployment step. No workflow enablement, production connection or VPS deployment is part of this delivery.
-
-Delivery checks passed: 17 catalogue/TDS tests, 8 deployment-tool tests, 36 frontend tests, TypeScript and production build, and git diff --check. The existing >500 kB bundle warning remains. Deployment state was rechecked as disabled_manually immediately before staging.
-
-## Final delivery outcome
-
-STOPPED before commit or push, as requested when a safety check fails. The final staged whitespace check exposed trailing whitespace in retained evidence logs (including embedded carriage returns) and extra EOF blank lines in several previously untracked files. Ordinary unstaged diff validation had not covered those new files. No evidence was normalized or deleted. All 117 files staged by this operation were safely unstaged using git restore --staged with the explicit reviewed path list. Working files remain intact and the index is empty. No commit, push or VPS deployment occurred. Resolving whitespace while preserving evidence content requires a subsequent authorized correction before delivery.
-
-## Whitespace resolution continuation
-
-The prior stopped attempt is retained above. The authorized continuation removes trailing horizontal whitespace and excess EOF blank lines only in seven ordinary source/documentation files. Historical evidence files remain byte-identical. A narrow .gitattributes rule applies -text and -whitespace only to docs/audit/release-acceptance-evidence/*.txt. This prevents Git newline conversion and exempts original runtime output and inert harness sources from whitespace diagnostics. Ordinary source and documentation retain normal checks. The exemption does not remove or suppress test results, and no evidence file is rewritten.
-
-Whitespace-only file/range corrections (original line numbers):
-
-| File | Correction |
-| --- | --- |
-| docker/frontend.Dockerfile | Extra EOF blank line 14 |
-| docs/audit/moneda-commission-batch3-release-validation-report.md | Extra EOF blank lines 428-430 |
-| docs/audit/moneda-commission-batch5-mongodb-transaction-validation-report.md | Extra EOF blank line 163 |
-| docs/audit/moneda-commission-system-current-state.md | Extra EOF blank line 281 |
-| frontend/src/pages/catalog.ts | Trailing space on line 810 |
-| frontend/src/styles/main.css | Extra EOF blank line 7 |
-| frontend/src/utils/category-display.ts | Extra EOF blank line 6 |
-
-Continuation validation passed 17 backend catalogue/TDS tests, 8 deployment-tool tests, 36 frontend tests, TypeScript and production build. Existing bundle warning remains. All evidence hashes match their originals. Pre-staging checks cover all 118 intended files, including previously untracked files. The unrelated quotation template remains unstaged. No evidence or audit report was deleted.
-
-The staged-byte review also detected automatic newline conversion in JSON provenance metadata. The evidence-directory -text rule now preserves every evidence file, including JSON. JSON keeps whitespace checks with cr-at-eol, while only historical .txt output is exempt from whitespace diagnostics. The initial .txt-only rule above was expanded before commit.
+Validation passed: all documentation links resolve, no obsolete report references remain outside this intentional deletion inventory, all 18 evidence files match their initial hashes, the release-gate JSON is unchanged, eight deployment-tool tests passed, and git diff --check passed. Application tests/build were not repeated for documentation-only changes. The Git index was empty immediately before final staging.
