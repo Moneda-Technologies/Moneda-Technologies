@@ -251,6 +251,7 @@ def resolve_incentive_configuration(
     store: Any, *, recipient: dict[str, Any] | None, client_type: Any,
     category_id: str, customer_id: Any = None, product_id: Any = None,
     allocation_type: str = "creator", effective_date: Any = None, strict: bool = False,
+    include_explicit_maximum: bool = False,
 ) -> dict[str, Any]:
     """Resolve an optional individual incentive without mutating history.
 
@@ -371,6 +372,7 @@ def resolve_incentive_configuration(
     )
     if maximum is None:
         maximum = _incentive_rate(selected.get("maximum_rate"))
+    explicit_maximum = maximum
     if maximum is None:
         # Legacy rules had no explicit ceiling; keeping the selected rate as
         # the fallback preserves existing behaviour while new configuration
@@ -389,6 +391,7 @@ def resolve_incentive_configuration(
     return {
         "eligible": True, "status": "ENABLED", "rate": rate, "source": source,
         "rule_id": selected.get("_id"), "maximum_rate": maximum,
+        **({"explicit_maximum_rate": explicit_maximum} if include_explicit_maximum else {}),
         "incentive_base_type": selected.get("base") or selected.get("incentive_base_type") or "OC_NET_AMOUNT",
         "effective_from": selected.get("effective_from"), "effective_to": selected.get("effective_to"),
         "configuration_updated_at": selected.get("updated_at"),
@@ -396,11 +399,38 @@ def resolve_incentive_configuration(
     }
 
 
+CUSTOMER_INCENTIVE_CATEGORIES = ("blankets", "mpacks", "chemicals")
+
+
+def customer_category_rates(customer: dict) -> dict:
+    """Use legacy defaults only until an independent category map exists."""
+    if isinstance(customer.get("customer_incentive_rates"), dict):
+        return dict(customer["customer_incentive_rates"])
+    legacy = customer.get("customer_incentive_percentage")
+    if legacy in CUSTOMER_INCENTIVE_PERCENTAGES:
+        return dict.fromkeys(CUSTOMER_INCENTIVE_CATEGORIES, legacy)
+    return {}
+
+
+def validate_customer_category_rates(rates: Any) -> dict:
+    if not isinstance(rates, dict) or set(rates) - set(CUSTOMER_INCENTIVE_CATEGORIES):
+        raise ValueError("Provide rates for supported customer incentive categories")
+    validated = {}
+    for category, value in rates.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value not in (0, *CUSTOMER_INCENTIVE_PERCENTAGES):
+            raise ValueError("Customer category rates must be 0% to 20% in 0.5% steps")
+        validated[category] = value
+    return validated
+
+
 def validate_customer_incentive_config(
     enabled: Any,
     bearer_name: Any = None,
     designation: Any = None,
     percentage: Any = None,
+    category_rates: Any = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate the customer-level incentive configuration.
 
@@ -421,6 +451,13 @@ def validate_customer_incentive_config(
         return None, "Incentive Bearer Name is required when customer incentive is enabled"
     if not role:
         return None, "Designation is required when customer incentive is enabled"
+    if category_rates is not None:
+        try:
+            rates = validate_customer_category_rates(category_rates)
+        except ValueError as exc:
+            return None, str(exc)
+        return {"have_to_give_incentive": True, "incentive_bearer_name": bearer,
+                "incentive_designation": role, "customer_incentive_rates": rates}, None
     try:
         rate = float(percentage)
     except (TypeError, ValueError):

@@ -10,6 +10,7 @@ import pytest
 from PIL import Image as PillowImage
 from pypdf import PdfReader
 
+from app.communication.email import RecordingEmailProvider
 from app.orders.routes import _ensure_order_pdf, _record_order_version
 from app.quotations.routes import _record_quotation_version
 from app.repositories.store import utcnow
@@ -108,6 +109,94 @@ def test_quotation_versions_capture_each_actor_signature_immutably(app, version_
     assert stored_first["signature_snapshot"]["content"] == signature_a
 
 
+def test_preview_saved_pdf_and_recorded_email_use_authenticated_profile_signature(app, authenticated, version_upload_dir):
+    app.config["UPLOAD_DIRECTORY"] = version_upload_dir
+    store = app.extensions["store"]
+    signature = image_bytes((80, 40, 170))
+    store.update_one("users", {"_id": "user-demo-admin"}, {"name": "Synthetic Signer", "email": "signer@example.com"})
+    uploaded = authenticated.post("/api/v1/profile/signature", data={
+        "file": (BytesIO(signature), "synthetic-signature.png", "image/png"),
+    }, content_type="multipart/form-data")
+    assert uploaded.status_code == 200, uploaded.json
+    assert authenticated.get("/api/v1/profile/signature").json["data"]["configured"] is True
+    assert authenticated.get("/api/v1/profile/signature/file").data == signature
+    provider = RecordingEmailProvider()
+    app.extensions["email_service"].provider = provider
+    cart = authenticated.post("/api/v1/cart/items", json={
+        "company_id": "company-moneda-demo", "product_id": "mtech_active_sf", "currency": "EUR", "quantity": 1,
+        "configuration": {"thickness_mm": 1.96, "length": 1000, "width": 1000, "dimension_unit": "mm", "format_type": "cut_format"},
+    })
+    assert cart.status_code == 201, cart.json
+    payload = {"company_id": "company-moneda-demo", "currency": "EUR"}
+    preview = authenticated.post("/api/v1/quotations/preview", json=payload)
+    assert preview.status_code == 200, preview.json
+    preview_pdf = base64.b64decode(preview.json["data"]["preview_pdf_base64"])
+    assert pdf_image_count(preview_pdf) >= 1
+    assert "Synthetic Signer" in pdf_text(preview_pdf)
+    assert "signature_snapshot" not in preview.json["data"]
+
+    created = authenticated.post("/api/v1/quotations", json=payload)
+    assert created.status_code == 201, created.json
+    quote_id = created.json["data"]["_id"]
+    stored = store.find_one("quotation_versions", {"_id": f"{quote_id}-v01"})
+    assert stored["signature_snapshot"]["content"] == signature
+    inline = authenticated.get(f"/api/v1/quotations/{quote_id}/pdf?preview=true")
+    download = authenticated.get(f"/api/v1/quotations/{quote_id}/pdf")
+    assert inline.data == download.data == stored["pdf"]
+    assert pdf_image_count(inline.data) >= 1
+    assert "Synthetic Signer" in pdf_text(inline.data)
+    sent = authenticated.post(f"/api/v1/quotations/{quote_id}/send", json={"to": "customer@example.com"})
+    assert sent.status_code == 200, sent.json
+    message = provider.messages[-1]
+    assert base64.b64decode(message["attachments"][0]["content"]) == download.data
+    assert message["attachments"][1]["inline_cid"] == "moneda-quotation-signature"
+    assert message["attachments"][1]["content"].startswith(b"\x89PNG")
+    with PillowImage.open(BytesIO(message["attachments"][1]["content"])) as inline_image:
+        assert inline_image.convert("RGB").getpixel((0, 0)) == (80, 40, 170)
+    assert "cid:moneda-quotation-signature" in message["html"]
+    assert message["attachments"][1]["content"] != image_bytes((10, 10, 10))
+
+    replacement = image_bytes((10, 150, 70))
+    replaced = authenticated.post("/api/v1/profile/signature", data={
+        "file": (BytesIO(replacement), "replacement.png", "image/png"),
+    }, content_type="multipart/form-data")
+    assert replaced.status_code == 200
+    assert authenticated.get(f"/api/v1/quotations/{quote_id}/pdf").data == download.data
+    assert authenticated.post("/api/v1/cart/items", json={
+        "company_id": "company-moneda-demo", "product_id": "mtech_active_sf", "currency": "EUR", "quantity": 1,
+        "configuration": {"thickness_mm": 1.96, "length": 1000, "width": 1000, "dimension_unit": "mm", "format_type": "cut_format"},
+    }).status_code == 201
+    next_quote = authenticated.post("/api/v1/quotations", json=payload)
+    assert next_quote.status_code == 201, next_quote.json
+    next_id = next_quote.json["data"]["_id"]
+    assert store.find_one("quotation_versions", {"_id": f"{next_id}-v01"})["signature_snapshot"]["content"] == replacement
+
+
+def test_missing_signature_and_remote_only_signature_are_safe(app, version_upload_dir):
+    app.config["UPLOAD_DIRECTORY"] = version_upload_dir
+    actor, signature = actor_with_signature(version_upload_dir, "remote-signer", "Remote Signer", (20, 120, 80))
+    (version_upload_dir / actor["signature_path"]).unlink()
+
+    class RemoteSignature:
+        def download_asset(self, resource_id):
+            assert resource_id == "synthetic-resource"
+            return signature
+
+    app.extensions["workdrive"] = RemoteSignature()
+    actor["signature_workdrive_resource_id"] = "synthetic-resource"
+    with app.app_context():
+        remote = _record_quotation_version(app.extensions["store"], document("remote-quote", "QT-REMOTE"), actor=actor, reason="Original quotation")
+    assert remote["signature_snapshot"]["content"] == signature
+    assert not (version_upload_dir / actor["signature_path"]).exists()
+    assert pdf_image_count(remote["pdf"]) >= 1
+
+    app.extensions["workdrive"] = None
+    with app.app_context():
+        missing = _record_quotation_version(app.extensions["store"], document("missing-quote", "QT-MISSING"), actor=actor, reason="Original quotation")
+    assert missing["signature_snapshot"] is None
+    assert missing["pdf"].startswith(b"%PDF-")
+
+
 def test_order_versions_capture_signatures_and_unsigned_versions_remain_explicit(app, version_upload_dir):
     tmp_path = version_upload_dir
     app.config["UPLOAD_DIRECTORY"] = tmp_path
@@ -193,6 +282,8 @@ def test_history_and_send_use_exact_saved_quotation_pdf(app, authenticated, monk
     assert historical.status_code == 200 and historical.data == immutable_pdf
     assert response.status_code == 200, response.json
     assert base64.b64decode(sent["attachments"][0]["content"]) == immutable_pdf
+    assert len(sent["attachments"]) == 1
+    assert "cid:moneda-quotation-signature" not in sent["html"]
 
 
 def test_order_pdf_cache_uses_the_saved_version_pdf(app):

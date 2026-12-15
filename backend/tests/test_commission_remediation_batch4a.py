@@ -90,6 +90,41 @@ def test_success_preserves_money_references_history_and_is_idempotent(startup,mo
     assert store._data==completed
 
 
+def test_startup_ignores_zero_confirmed_receipt_without_rewriting_history(monkeypatch, caplog):
+    store = MemoryStore()
+    order = source(store)
+    legacy = store.insert_one("payments", {
+        "_id": "legacy-zero", "order_id": order["_id"], "customer_id": order["customer_id"],
+        "status": "CONFIRMED", "amount": 0, "payment_amount_decimal": "0.00", "currency": "EUR",
+        "confirmed_at": utcnow(), "audit": [{"action": "original_history"}],
+    })
+
+    assert repair_payment_states(store) == {"payments": 0, "orders": 1}
+    assert "legacy_zero_confirmed_ignored payment_id=legacy-zero" in caplog.text
+    assert store.find_one("orders", {"_id": order["_id"]})["confirmed_received"] == 0
+    assert store.find_one("payments", {"_id": legacy["_id"]}) == legacy
+    assert store.count("commission_ledger") == store.count("incentives") == 0
+    completed = deepcopy(store._data)
+    no_writes(monkeypatch, store)
+    assert repair_payment_states(store) == {"payments": 0, "orders": 1}
+    assert store._data == completed
+
+
+@pytest.mark.parametrize("other_evidence", [
+    {"payment_amount": 5}, {"payment_amount": "NaN"}, {"amount": -1}, {"amount": "0.001"}, {"currency": "USD"},
+])
+def test_other_invalid_confirmed_receipt_evidence_still_aborts_repair(monkeypatch, other_evidence):
+    store = MemoryStore()
+    order = source(store)
+    store.insert_one("payments", {"_id": "invalid-confirmed", "order_id": order["_id"],
+                                  "status": "CONFIRMED", "amount": 0, "currency": "EUR", **other_evidence})
+    before = deepcopy(store._data)
+    no_writes(monkeypatch, store)
+    with pytest.raises(PublicationError):
+        repair_payment_states(store)
+    assert store._data == before
+
+
 def test_preflight_is_read_only_and_projects_all_mirrors(startup,monkeypatch):
     store,order,row=startup
     store.update_one("orders",{"_id":order["_id"]},{},unset_fields=["record_type"])

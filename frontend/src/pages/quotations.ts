@@ -2,7 +2,7 @@ import { cartApi, customerCompanyApi, orderApi, quotationApi } from "../api";
 import { refreshIcons } from "../components/icons";
 import { createWatermark } from "../components/watermark";
 import { openModal } from "../components/modal";
-import { fetchPdfObjectUrl, openPdfViewer, type PdfObjectUrl } from "../components/pdf-viewer";
+import { fetchPdfObjectUrl, openPdfViewer, pdfObjectUrl, type PdfObjectUrl } from "../components/pdf-viewer";
 import { pageScaffold, statusBadge } from "../components/page";
 import { toast } from "../components/toast";
 import { appStore } from "../state/store";
@@ -10,8 +10,48 @@ import { currentCustomerContextRevision, customerContextSignal, isCurrentCustome
 import type { CartItem, Currency, PriceLine, Quotation } from "../types/domain";
 import { emptyState, escapeHtml, formatDate, formatMoney, formatMoneyWithReference, skeleton } from "../utils/dom";
 import { openCartItemEditor } from "./catalog";
+import { installQuoteAllocationTab } from "./quote-incentive-allocation";
 
 interface PreviewBundle { payload: Record<string, unknown>; document: Quotation }
+interface PreviewDraft extends PreviewBundle { owner: string; expiresAt: number }
+
+const previewDraftPrefix = "moneda-quotation-preview-";
+const previewDraftLifetime = 30 * 60 * 1000;
+
+function readPreviewDraft(key: string | null): PreviewDraft | null {
+  if (!key?.startsWith(previewDraftPrefix)) return null;
+  let stored: string | null;
+  try {
+    stored = sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+  try {
+    const draft = JSON.parse(stored ?? "null") as PreviewDraft | null;
+    if (draft?.payload && draft.document?.preview && draft.owner === appStore.state.user?._id &&
+        Number.isFinite(draft.expiresAt) && Date.now() < draft.expiresAt) return draft;
+  } catch { /* Treat malformed drafts as expired. */ }
+  sessionStorage.removeItem(key);
+  return null;
+}
+
+async function openQuotationDraft(previewWindow: Window, payload: PreviewBundle["payload"]) {
+  const owner = appStore.state.user?._id;
+  if (!owner) throw new Error("Sign in again to preview the quotation.");
+  const document = await quotationApi.preview(payload);
+  if (previewWindow.closed) return;
+  const key = `${previewDraftPrefix}${crypto.randomUUID()}`;
+  const draft: PreviewDraft = { payload, document, owner, expiresAt: Date.now() + previewDraftLifetime };
+  previewWindow.sessionStorage.setItem(key, JSON.stringify(draft));
+  previewWindow.location.replace(`/quotation-preview?draft=${encodeURIComponent(key)}`);
+}
+
+function draftPdf(encoded: string | undefined): PdfObjectUrl {
+  const data = atob(encoded ?? "");
+  if (!data.startsWith("%PDF-")) throw new Error("The preview did not contain a valid PDF. Generate the preview again.");
+  const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
+  return pdfObjectUrl(new Blob([bytes], { type: "application/pdf" }));
+}
 
 function revisionTimestamp(version: Record<string, unknown>): string {
   const value = version.updated_at ?? version.created_at ?? version.at;
@@ -377,12 +417,12 @@ export async function legacyQuotationPreparationPage(): Promise<HTMLElement> {
   */
 }
 
-function previewDocumentMarkup(quote: Quotation, saved: boolean, pdfSource: string): string {
+function previewDocumentMarkup(quote: Quotation, saved: boolean): string {
   const resend = quote.status === "Sent" || quote.status === "send_failed";
   const sendAction = saved
     ? (appStore.can("quotations.send") && (quote.status === "Draft" || resend) ? `<button class="button button-primary preview-send"><i data-lucide="send"></i>${resend ? "Send Again" : "Send Email"}</button>` : "")
     : '<button class="button button-primary preview-generate"><i data-lucide="send"></i>Generate & Send Email</button>';
-  return `<div class="preview-toolbar"><button class="button button-quiet preview-back"><i data-lucide="arrow-left"></i>Back to Quotation Preparation</button><div><button class="button button-quiet preview-print"><i data-lucide="printer"></i>Print</button>${saved ? `<a class="button button-secondary" href="${quotationPdfUrl(quote._id!)}"><i data-lucide="download"></i>Download PDF</a>` : '<button class="button button-secondary preview-download" disabled title="Generate and save the quotation first"><i data-lucide="download"></i>Download PDF</button>'}${sendAction}</div></div><div class="quotation-pdf-loading" data-pdf-loading${pdfSource ? " hidden" : ""}>Loading PDF…</div><iframe class="quotation-pdf-preview" title="Quotation ${escapeHtml(quote.quotation_number)}"${pdfSource ? ` src="${pdfSource}"` : ""} hidden></iframe>`;
+  return `<div class="preview-toolbar"><button class="button button-quiet preview-back"><i data-lucide="arrow-left"></i>Back to Quotation Preparation</button><div><button class="button button-quiet preview-print" disabled><i data-lucide="printer"></i>Print</button>${saved ? `<a class="button button-secondary" href="${quotationPdfUrl(quote._id!)}"><i data-lucide="download"></i>Download PDF</a>` : '<a class="button button-secondary preview-download" hidden><i data-lucide="download"></i>Download PDF</a>'}${sendAction}</div></div><div class="quotation-pdf-loading" data-pdf-loading>Loading PDF…</div><iframe class="quotation-pdf-preview" title="Quotation ${escapeHtml(quote.quotation_number)}" hidden></iframe>`;
 }
 
 export async function quotationPreviewPage(): Promise<HTMLElement> {
@@ -391,38 +431,52 @@ export async function quotationPreviewPage(): Promise<HTMLElement> {
   const params = new URLSearchParams(location.search);
   const savedId = params.get("id"); const draftKey = params.get("draft");
   let bundle: PreviewBundle | null = null;
-  let savedPreview: PdfObjectUrl | null = null;
+  let documentUrl: PdfObjectUrl | null = null;
+  let disposed = false;
   try {
     if (savedId) bundle = { payload: {}, document: await quotationApi.get(savedId) };
-    else if (draftKey) bundle = JSON.parse(localStorage.getItem(draftKey) ?? "null") as PreviewBundle | null;
+    else bundle = readPreviewDraft(draftKey);
   } catch (error) { root.innerHTML = emptyState("file-warning", "Preview unavailable", error instanceof Error ? error.message : "The quotation preview could not be loaded."); return root; }
   if (!bundle) { root.innerHTML = emptyState("file-warning", "Preview expired", "Return to the cart and create a new preview."); return root; }
   const render = () => {
-    savedPreview?.revoke();
-    savedPreview = null;
+    const previousUrl = documentUrl;
+    documentUrl = null;
     const saved = Boolean(bundle?.document._id && !bundle.document.preview);
-    const pdfSource = saved
-      ? ""
-      : `data:application/pdf;base64,${bundle!.document.preview_pdf_base64 ?? ""}`;
-    root.innerHTML = previewDocumentMarkup(bundle!.document, saved, pdfSource);
+    root.innerHTML = previewDocumentMarkup(bundle!.document, saved);
+    previousUrl?.revoke();
     root.prepend(watermark);
-    root.querySelector(".preview-back")?.addEventListener("click", () => { if (window.opener) { window.close(); return; } window.location.assign(draftKey ? `/quotation/create?draft=${encodeURIComponent(draftKey)}` : "/quotation/create"); });
-    const frame = root.querySelector<HTMLIFrameElement>(".quotation-pdf-preview");
-    const loading = root.querySelector<HTMLElement>("[data-pdf-loading]");
-    if (saved && bundle?.document._id && frame && loading) {
-      void fetchPdfObjectUrl(`/quotations/${encodeURIComponent(bundle.document._id)}/pdf?preview=true`).then((loaded) => {
-        savedPreview = loaded;
-        frame.src = loaded.url;
-        frame.hidden = false;
-        loading.hidden = true;
-      }).catch((error: unknown) => {
-        loading.classList.add("is-error");
-        loading.textContent = error instanceof Error ? error.message : "The PDF could not be loaded.";
-      });
-    } else if (frame) {
+    root.querySelector(".preview-back")?.addEventListener("click", () => {
+      if (window.opener) { window.close(); return; }
+      window.location.assign(!saved && draftKey ? `/quotation/create?draft=${encodeURIComponent(draftKey)}` : "/quotation/create");
+    });
+    const frame = root.querySelector<HTMLIFrameElement>(".quotation-pdf-preview")!;
+    const loading = root.querySelector<HTMLElement>("[data-pdf-loading]")!;
+    const print = root.querySelector<HTMLButtonElement>(".preview-print")!;
+    const download = root.querySelector<HTMLAnchorElement>(".preview-download");
+    const attachPdf = (loaded: PdfObjectUrl) => {
+      if (disposed || !root.contains(frame)) { loaded.revoke(); return; }
+      documentUrl = loaded;
+      if (download) {
+        download.href = loaded.url;
+        download.download = `${bundle!.document.quotation_number || "quotation"}.pdf`;
+        download.hidden = false;
+      }
+      frame.addEventListener("load", () => { print.disabled = false; }, { once: true });
+      frame.src = loaded.url;
       frame.hidden = false;
+      loading.hidden = true;
+    };
+    const showPdfError = (error: unknown) => {
+      loading.classList.add("is-error");
+      loading.textContent = error instanceof Error ? error.message : "The PDF could not be loaded.";
+    };
+    if (saved && bundle?.document._id) {
+      void fetchPdfObjectUrl(`/quotations/${encodeURIComponent(bundle.document._id)}/pdf?preview=true`).then(attachPdf).catch(showPdfError);
+    } else {
+      try { attachPdf(draftPdf(bundle!.document.preview_pdf_base64)); }
+      catch (error) { showPdfError(error); }
     }
-    root.querySelector(".preview-print")?.addEventListener("click", () => frame?.contentWindow?.print());
+    print.addEventListener("click", () => frame.contentWindow?.print());
     const sendSaved = async (quote: Quotation, button: HTMLButtonElement) => {
       const resend = quote.status === "Sent" || quote.status === "send_failed";
       const snapshotRecipient = String(quote.customer_snapshot?.email ?? "").trim();
@@ -432,7 +486,6 @@ export async function quotationPreviewPage(): Promise<HTMLElement> {
         button.textContent = resend ? "Send Again" : "Send Email";
         openQuotationEmailComposer(quote, async () => {
           bundle = { ...bundle!, document: await quotationApi.get(quote._id!) };
-          if (draftKey) localStorage.setItem(draftKey, JSON.stringify(bundle));
           render();
         });
         return;
@@ -440,7 +493,6 @@ export async function quotationPreviewPage(): Promise<HTMLElement> {
       button.disabled = true; button.textContent = "Sending...";
       try {
         const sent = await quotationApi.send(quote._id!, {}); bundle = { ...bundle!, document: sent };
-        if (draftKey) localStorage.setItem(draftKey, JSON.stringify(bundle));
         toast(resend ? `${sent.quotation_number} sent again successfully to ${sent.customer_snapshot?.email ?? "the customer"}.` : `${sent.quotation_number} sent to ${sent.customer_snapshot?.email ?? "the customer"}`); render();
       } catch (error) {
         try { bundle = { ...bundle!, document: await quotationApi.get(quote._id!) }; } catch { /* keep saved document */ }
@@ -451,14 +503,19 @@ export async function quotationPreviewPage(): Promise<HTMLElement> {
       const button = event.currentTarget as HTMLButtonElement; button.disabled = true; button.textContent = "Generating…";
       try {
         const quote = await quotationApi.create(bundle!.payload); bundle = { ...bundle!, document: quote };
-        if (draftKey) localStorage.setItem(draftKey, JSON.stringify(bundle));
+        if (draftKey) sessionStorage.removeItem(draftKey);
+        history.replaceState(history.state, "", `/quotation-preview?id=${encodeURIComponent(quote._id)}`);
         appStore.set({ cartCount: 0 }); await sendSaved(quote, button);
       } catch (error) { toast(error instanceof Error ? error.message : "Quotation could not be generated", "error"); button.disabled = false; button.textContent = "Generate & Send Email"; }
     });
     root.querySelector(".preview-send")?.addEventListener("click", async (event) => sendSaved(bundle!.document, event.currentTarget as HTMLButtonElement));
     refreshIcons(root);
   };
-  window.addEventListener("pagehide", () => savedPreview?.revoke(), { once: true });
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
+    disposed = true;
+    documentUrl?.revoke();
+  });
   render(); return root;
 }
 
@@ -486,13 +543,16 @@ export async function quotationDetailPage(quotationId: string): Promise<HTMLElem
     if (heading) heading.textContent = `Quotation — ${quote.quotation_number}`;
     if (description) description.textContent = "View quotation details, items and revision history.";
     const quoteMoreActions = editAction || '<span class="table-action-menu__empty">No additional actions</span>';
-    body.innerHTML = `<div class="document-detail-grid quotation-detail-layout"><section class="panel detail-hero document-summary-card"><div class="profile-avatar"><i data-lucide="file-text"></i></div><div class="document-summary-copy"><span class="eyebrow">${escapeHtml(quote.quotation_number)}</span><h2>${escapeHtml(quote.customer_snapshot?.company_name ?? quote.customer_snapshot?.name ?? "Customer")}</h2><p>${quote.created_at ? `${escapeHtml(formatDate(String(quote.created_at)))} · ` : ""}${statusBadge(quote.status)} · ${escapeHtml(String(quote.currency ?? "EUR"))}</p>${expiry ? `<p class="form-hint">Valid until: ${escapeHtml(formatDate(expiry))}</p>` : ""}</div><div class="document-summary-side"><div class="detail-hero-actions"><button class="button button-primary detail-current-pdf" type="button" data-quotation-current-pdf><i data-lucide="file-text"></i>View Current PDF</button><details class="table-action-menu"><summary class="button button-secondary">More<i data-lucide="chevron-down"></i></summary><div class="table-action-menu__popover">${quoteMoreActions}</div></details></div><div class="detail-hero-total"><span>Grand Total</span><strong>${formatMoney(quote.totals.grand_total, "EUR")}</strong></div></div></section><div class="document-detail-main"><section class="panel quotation-items-detail document-items-panel"><div class="section-title"><div><span class="eyebrow">Quotation Items</span><h2>${quote.lines.length} line item${quote.lines.length === 1 ? "" : "s"}</h2></div></div><div class="document-items-table"><table><thead><tr><th>Product</th><th>Configuration</th><th>Quantity</th><th>Unit price</th><th>Discount</th><th>Total</th></tr></thead><tbody>${lineItems}</tbody></table></div><div class="summary-total"><span>Grand Total</span><strong>${formatMoney(quote.totals.grand_total, "EUR")}</strong></div></section>${revisionMarkup}</div>${communicationMarkup}</div>`;
+    body.innerHTML = `<div class="document-detail-grid quotation-detail-layout"><section class="panel detail-hero document-summary-card"><div class="profile-avatar"><i data-lucide="file-text"></i></div><div class="document-summary-copy"><span class="eyebrow">${escapeHtml(quote.quotation_number)}</span><h2>${escapeHtml(quote.customer_snapshot?.company_name ?? quote.customer_snapshot?.name ?? "Customer")}</h2><p>${quote.created_at ? `${escapeHtml(formatDate(String(quote.created_at)))} · ` : ""}${statusBadge(quote.status)} · ${escapeHtml(String(quote.currency ?? "EUR"))}</p>${expiry ? `<p class="form-hint">Valid until: ${escapeHtml(formatDate(expiry))}</p>` : ""}</div><div class="document-summary-side"><div class="detail-hero-actions"><button class="button button-primary detail-current-pdf" type="button" data-quotation-current-pdf><i data-lucide="file-text"></i>View Current PDF</button><details class="table-action-menu"><summary class="button button-secondary">More<i data-lucide="chevron-down"></i></summary><div class="table-action-menu__popover">${quoteMoreActions}</div></details></div><div class="detail-hero-total"><span>Grand Total</span><strong>${formatMoney(quote.totals.grand_total, "EUR")}</strong></div></div></section><div class="document-detail-main"><section class="panel quotation-items-detail document-items-panel"><div class="section-title"><div><span class="eyebrow">Quotation Items</span><h2>${quote.lines.length} line item${quote.lines.length === 1 ? "" : "s"}</h2></div></div><div class="document-items-table" role="region" aria-label="Quotation items" tabindex="0"><table><thead><tr><th scope="col">Product</th><th scope="col">Configuration</th><th scope="col">Quantity</th><th scope="col">Unit price</th><th scope="col">Discount</th><th scope="col">Total</th></tr></thead><tbody>${lineItems}</tbody></table></div><div class="quotation-grand-total"><span>Grand Total</span><strong>${formatMoney(quote.totals.grand_total, "EUR")}</strong></div></section>${revisionMarkup}</div>${communicationMarkup}</div>`;
     body.querySelector<HTMLButtonElement>("[data-quotation-current-pdf]")?.addEventListener("click", () => openPdfViewer({ title: "Quotation PDF", subtitle: `${quote.quotation_number} · current PDF`, filename: `${quote.quotation_number}.pdf`, path: `/quotations/${encodeURIComponent(quotationId)}/pdf?preview=true` }));
     body.querySelectorAll<HTMLButtonElement>("[data-quotation-version-pdf]").forEach((button) => button.addEventListener("click", () => {
       const versionId = button.dataset.quotationVersionPdf;
       if (!versionId) return;
       openPdfViewer({ title: `Quotation V${button.dataset.version ?? ""}`, subtitle: `${quote.quotation_number} · immutable version`, filename: `${quote.quotation_number}-V${button.dataset.version ?? ""}.pdf`, path: `/quotations/${encodeURIComponent(quotationId)}/history/${encodeURIComponent(versionId)}/pdf` });
     }));
+    const detailGrid = body.querySelector<HTMLElement>(".quotation-detail-layout");
+    const actor = appStore.state.user;
+    if (detailGrid && actor) installQuoteAllocationTab(detailGrid, quote, communication, actor);
   } catch (error) { body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Quotation unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`; }
   refreshIcons(page); return page;
 }
@@ -545,7 +605,8 @@ export async function quotationPreparationPage(): Promise<HTMLElement> {
     finalQuoteEnabled?.addEventListener("change", syncFinalQuote);
     finalQuoteCurrency?.addEventListener("change", syncFinalQuote);
     const draftKey = new URLSearchParams(location.search).get("draft");
-    const draft = draftKey ? JSON.parse(localStorage.getItem(draftKey) ?? "null") as PreviewBundle | null : null;
+    const draft = readPreviewDraft(draftKey);
+    if (draft && draftKey) sessionStorage.removeItem(draftKey);
     const draftPayload = draft?.payload ?? {};
     ["proforma_validity_days", "payment_terms", "custom_payment_days", "transport_mode", "transport_charges", "shipping_address_id", "customer_notes"].forEach((name) => { const input = form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null; const value = draftPayload[name]; if (input && value !== undefined && value !== null) input.value = String(value); });
     if (draftPayload.make_final_quotation_in_converted_currency !== undefined && finalQuoteEnabled) finalQuoteEnabled.checked = Boolean(draftPayload.make_final_quotation_in_converted_currency);
@@ -560,7 +621,7 @@ export async function quotationPreparationPage(): Promise<HTMLElement> {
       if (!previewWindow) { toast("Allow pop-ups to open the quotation preview", "error"); return; }
       previewWindow.document.write("<title>Preparing quotation preview…</title><p style='font:16px sans-serif;padding:40px'>Preparing secure quotation preview…</p>");
       const payload: Record<string, unknown> = { customer_id: context.id, currency: "EUR", proforma_validity_days: Number(data.get("proforma_validity_days")), payment_terms: data.get("payment_terms"), custom_payment_days: data.get("payment_terms") === "Custom" ? Number(data.get("custom_payment_days")) : null, transport_mode: data.get("transport_mode"), transport_charges: data.get("transport_mode") === "by_moneda_team" ? Number(data.get("transport_charges")) : 0, shipping_address_id: data.get("shipping_address_id") || null, make_final_quotation_in_converted_currency: finalQuoteEnabled?.checked ?? false, final_quote_currency: data.get("final_quote_currency") || "USD", customer_notes: data.get("customer_notes"), create_lead: data.get("create_lead") === "on", follow_up_date: data.get("follow_up_date") || null, reminder_frequency: "none", idempotency_key: crypto.randomUUID() };
-      try { const document = await quotationApi.preview(payload); const key = `moneda-quotation-preview-${crypto.randomUUID()}`; localStorage.setItem(key, JSON.stringify({ payload, document } satisfies PreviewBundle)); previewWindow.location.href = `/quotation-preview?draft=${encodeURIComponent(key)}`; }
+      try { await openQuotationDraft(previewWindow, payload); }
       catch (error) { previewWindow.close(); toast(error instanceof Error ? error.message : "Quotation preview failed", "error"); }
     });
   } catch (error) { body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Quotation preparation unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`; }
@@ -716,10 +777,11 @@ async function quotationPreparationPageLegacy(): Promise<HTMLElement> {
     });
     const summary = body.querySelector<HTMLElement>(".quote-summary")!; const form = document.createElement("form"); form.id = "quote-details-form"; form.className = "stack-form"; form.innerHTML = `<label>Proforma Validity (days)<input name="proforma_validity_days" type="number" min="1" max="365" value="30" required></label><label>Payment Terms<select name="payment_terms"><option>Advance</option><option>POD</option><option>30 Days from receipt</option><option>60 Days</option><option>Custom</option></select></label><label class="custom-payment-days" hidden>Custom payment days<input name="custom_payment_days" type="number" min="1" step="1" placeholder="Enter number of days"></label><label>Transport<select name="transport_mode"><option value="by_consignee">By Consignee</option><option value="by_moneda_team">By Moneda Team</option></select></label><label class="transport-charge" hidden>Transport Charges (EUR)<input name="transport_charges" type="number" min="0" step="0.01" placeholder="Enter freight charge"></label><label>Customer Notes<textarea name="customer_notes" rows="4" placeholder="Add quotation-specific notes for the customer"></textarea></label><label class="check-row"><input name="create_lead" type="checkbox" checked><span>Create a linked CRM lead and follow-up</span></label><label>Follow-up Date<input name="follow_up_date" type="date"></label><button class="button button-primary button-full"><i data-lucide="eye"></i>Preview Quotation</button>`; summary.append(form);
     const transport = form.querySelector<HTMLSelectElement>("[name=transport_mode]"); const charge = form.querySelector<HTMLElement>(".transport-charge"); const payment = form.querySelector<HTMLSelectElement>("[name=payment_terms]"); const customDays = form.querySelector<HTMLElement>(".custom-payment-days"); payment?.addEventListener("change", () => { const custom = payment.value === "Custom"; if (customDays) customDays.hidden = !custom; const input = customDays?.querySelector<HTMLInputElement>("input"); if (input) input.required = custom; }); transport?.addEventListener("change", () => { const required = transport.value === "by_moneda_team"; if (charge) charge.hidden = !required; const input = charge?.querySelector<HTMLInputElement>("input"); if (input) { input.required = required; if (!required) input.value = ""; } });
-    const draftKey = new URLSearchParams(location.search).get("draft"); const draft = draftKey ? JSON.parse(localStorage.getItem(draftKey) ?? "null") as PreviewBundle | null : null; const draftPayload = draft?.payload ?? {};
+    const draftKey = new URLSearchParams(location.search).get("draft"); const draft = readPreviewDraft(draftKey);
+    if (draft && draftKey) sessionStorage.removeItem(draftKey); const draftPayload = draft?.payload ?? {};
     ["proforma_validity_days", "payment_terms", "custom_payment_days", "transport_mode", "transport_charges", "customer_notes"].forEach((name) => { const input = form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null; const value = draftPayload[name]; if (input && value !== undefined && value !== null) input.value = String(value); });
     payment?.dispatchEvent(new Event("change")); transport?.dispatchEvent(new Event("change"));
-    form.addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(form); const previewWindow = window.open("about:blank", "_blank"); if (!previewWindow) { toast("Allow pop-ups to open the quotation preview", "error"); return; } previewWindow.document.write("<title>Preparing quotation preview…</title><p style='font:16px sans-serif;padding:40px'>Preparing secure quotation preview…</p>"); const payload: Record<string, unknown> = { customer_id: context.id, currency: "EUR", proforma_validity_days: Number(data.get("proforma_validity_days")), payment_terms: data.get("payment_terms"), custom_payment_days: data.get("payment_terms") === "Custom" ? Number(data.get("custom_payment_days")) : null, transport_mode: data.get("transport_mode"), transport_charges: data.get("transport_mode") === "by_moneda_team" ? Number(data.get("transport_charges")) : 0, customer_notes: data.get("customer_notes"), create_lead: data.get("create_lead") === "on", follow_up_date: data.get("follow_up_date") || null, reminder_frequency: "none", idempotency_key: crypto.randomUUID() }; try { const document = await quotationApi.preview(payload); const key = `moneda-quotation-preview-${crypto.randomUUID()}`; localStorage.setItem(key, JSON.stringify({ payload, document } satisfies PreviewBundle)); previewWindow.location.href = `/quotation-preview?draft=${encodeURIComponent(key)}`; } catch (error) { previewWindow.close(); toast(error instanceof Error ? error.message : "Quotation preview failed", "error"); } });
+    form.addEventListener("submit", async (event) => { event.preventDefault(); const data = new FormData(form); const previewWindow = window.open("about:blank", "_blank"); if (!previewWindow) { toast("Allow pop-ups to open the quotation preview", "error"); return; } previewWindow.document.write("<title>Preparing quotation preview…</title><p style='font:16px sans-serif;padding:40px'>Preparing secure quotation preview…</p>"); const payload: Record<string, unknown> = { customer_id: context.id, currency: "EUR", proforma_validity_days: Number(data.get("proforma_validity_days")), payment_terms: data.get("payment_terms"), custom_payment_days: data.get("payment_terms") === "Custom" ? Number(data.get("custom_payment_days")) : null, transport_mode: data.get("transport_mode"), transport_charges: data.get("transport_mode") === "by_moneda_team" ? Number(data.get("transport_charges")) : 0, customer_notes: data.get("customer_notes"), create_lead: data.get("create_lead") === "on", follow_up_date: data.get("follow_up_date") || null, reminder_frequency: "none", idempotency_key: crypto.randomUUID() }; try { await openQuotationDraft(previewWindow, payload); } catch (error) { previewWindow.close(); toast(error instanceof Error ? error.message : "Quotation preview failed", "error"); } });
   } catch (error) { body.innerHTML = `<div class="notice error"><i data-lucide="circle-alert"></i><div><strong>Quotation preparation unavailable</strong><p>${escapeHtml(error instanceof Error ? error.message : "Please try again")}</p></div></div>`; }
   refreshIcons(page); return page;
 }

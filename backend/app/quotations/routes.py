@@ -17,7 +17,7 @@ from app.middleware.access import (
     permission_required, permission_required_any,
 )
 from app.pricing.engine import PricingUnavailable
-from app.quotations.pdf import render_quotation_pdf
+from app.quotations.pdf import _signature_png, render_quotation_pdf
 from app.quotations.integrity import EDITABLE_STATUSES, has_historical_reference, live_working_order, repair_stale_conversions, quotation_status
 from app.repositories.store import utcnow
 from app.services.audit import audit
@@ -41,7 +41,17 @@ def _edit_signature(value: dict) -> tuple:
 
 
 def _quotation_snapshot(quotation: dict) -> dict:
-    return deepcopy({key: value for key, value in quotation.items() if key not in {"preview_pdf_base64"}})
+    return deepcopy({key: value for key, value in _public_quotation(quotation).items() if key != "preview_pdf_base64"})
+
+
+def _public_quotation(quotation: dict) -> dict:
+    return {key: value for key, value in quotation.items() if key != "incentive_revision_guard"}
+
+
+def _profile_signature(actor: dict) -> dict | None:
+    return capture_signature_snapshot(
+        actor, current_app.config["UPLOAD_DIRECTORY"], current_app.extensions.get("workdrive"),
+    )
 
 
 def _record_quotation_version(store, quotation: dict, *, actor: dict, reason: str,
@@ -52,7 +62,7 @@ def _record_quotation_version(store, quotation: dict, *, actor: dict, reason: st
     existing = store.find_one("quotation_versions", {"_id": version_id})
     if existing:
         return existing
-    signature_snapshot = capture_signature_snapshot(actor, current_app.config["UPLOAD_DIRECTORY"])
+    signature_snapshot = _profile_signature(actor)
     try:
         pdf = render_quotation_pdf({**quotation, "signature_snapshot": signature_snapshot})
     except RuntimeError:
@@ -246,7 +256,7 @@ def list_quotations():
     rows, total = current_app.extensions["store"].list("quotations", query, page=page, limit=limit, sort="created_at", direction=-1)
     role_id = str(user.get("role_id") or "")
     scope_label = "all" if can_view_all_quotations(user) else "team" if role_id in {"manager", "manager_sales_admin"} else "own"
-    return success({"items": rows, "pagination": {"page": page, "limit": limit, "total": total}, "scope": scope_label})
+    return success({"items": [_public_quotation(row) for row in rows], "pagination": {"page": page, "limit": limit, "total": total}, "scope": scope_label})
 
 
 @bp.post("")
@@ -261,7 +271,7 @@ def create_quotation():
     if idempotency_key:
         existing = current_app.extensions["store"].find_one("quotations", {"customer_id": customer_id, "user_id": user.get("_id"), "idempotency_key": idempotency_key})
         if existing:
-            return success(existing, "Quotation already created")
+            return success(_public_quotation(existing), "Quotation already created")
         payload["idempotency_key"] = idempotency_key
     customer_company = customer_record(customer_id)
     try:
@@ -319,7 +329,10 @@ def preview_quotation():
     except (ValueError, TypeError) as exc:
         return failure(str(exc), status=422)
     try:
-        document["preview_pdf_base64"] = base64.b64encode(render_quotation_pdf(document)).decode("ascii")
+        signature_snapshot = _profile_signature(current_user() or {})
+        document["preview_pdf_base64"] = base64.b64encode(
+            render_quotation_pdf({**document, "signature_snapshot": signature_snapshot})
+        ).decode("ascii")
     except Exception:
         current_app.logger.exception("quotation preview PDF rendering failed")
         return failure("Quotation preview PDF could not be generated", status=503, error="PDF_GENERATION_FAILED")
@@ -336,7 +349,320 @@ def get_quotation(quotation_id: str):
     row = store.find_one("quotations", {"_id": quotation_id})
     if not row:
         return failure("Quotation not found", status=404)
-    return success(row) if _accessible(row) else failure("Quotation access denied", status=403)
+    return success(_public_quotation(row)) if _accessible(row) else failure("Quotation access denied", status=403)
+
+
+@bp.route("/<quotation_id>/incentive-allocation/preview", methods=["GET", "POST"])
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def preview_incentive_allocation(quotation_id: str):
+    from app.finance.calculation import CalculationError
+    from app.finance.quote_allocation import parse_recipients, preview
+    from app.finance.service import IncentiveConfigurationError
+    from app.services.business_logic import IncentiveConfigurationValidationError
+
+    if (current_user() or {}).get("role_id") not in {"admin", "superadmin"}:
+        return failure("Only authorized administrators can view quote allocations", status=403)
+    store = current_app.extensions["store"]
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if not quote or not _accessible(quote):
+        return failure("Quotation not found", status=404)
+    try:
+        selection = None
+        if request.method == "POST":
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or set(payload) != {"recipients"}:
+                raise CalculationError("Provide a recipients list")
+            selection = parse_recipients(payload["recipients"])
+        return success(preview(store, quote, selection))
+    except (CalculationError, IncentiveConfigurationError, IncentiveConfigurationValidationError) as exc:
+        return failure(str(exc), status=422, error="INVALID_QUOTE_ALLOCATION")
+
+
+def _allocation_authorized(actor, quote, store):
+    if not quote or actor.get("role_id") not in {"admin", "superadmin"}:
+        return False
+    from app.finance.publication import current_store
+    role = current_store(store).find_one("roles", {"_id": actor["role_id"]}) or {}
+    permissions = role.get("permissions", [])
+    return ((actor["role_id"] == "superadmin" or {"quotations.view", "incentives.manage"} <= set(permissions))
+            and quotation_is_authorized(quote, {**actor, "permissions": permissions}))
+
+
+@bp.get("/<quotation_id>/incentive-allocation/customer-commission")
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def quotation_customer_commission(quotation_id: str):
+    """Internal read model for the existing single customer incentive."""
+    from app.finance.calculation import CalculationError, sum_amounts
+    from app.finance.receipt_policy import terminal_order
+    from app.finance.service import CustomerIncentiveConfigurationError, customer_incentive_snapshot
+
+    store = current_app.extensions["store"]
+    actor = current_user() or {}
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if actor.get("role_id") != "superadmin" or not _allocation_authorized(actor, quote, store):
+        return failure("Customer incentive access denied", status=403)
+
+    customer_id = quote.get("customer_id") or quote.get("customer_company_id") or quote.get("company_id")
+    order = store.find_one("orders", {"quotation_id": quotation_id})
+    customer_id = customer_id or (order or {}).get("customer_id")
+    final_id = quote.get("final_oc_id") or quote.get("converted_oc_id") or (order or {}).get("final_oc_id")
+    if final_id:
+        parent = store.find_one("incentives", {"oc_id": final_id})
+        line = next((item for item in (parent or {}).get("incentive_lines", [])
+                     if item.get("recipient_type") == "CUSTOMER"), None)
+        if not line and not (parent or {}).get("customer_incentive_category_breakdown"):
+            return success({"state": "not_recorded", "recipient": None})
+        line = line or {}
+        return success({"state": "recorded", "recipient": {
+            "customer_id": line.get("customer_id") or parent.get("customer_id"),
+            "company": line.get("customer_name_snapshot") or parent.get("customer_name_snapshot"),
+            "bearer": line.get("bearer_name_snapshot") or parent.get("bearer_name_snapshot"),
+            "designation": line.get("designation_snapshot") or parent.get("bearer_designation_snapshot"),
+            "categories": parent.get("customer_incentive_category_breakdown") or [],
+            "base": parent.get("customer_incentive_base_amount_eur", line.get("product_amount_decimal", line.get("product_amount"))),
+            "rate": line.get("incentive_rate_decimal", line.get("incentive_rate_snapshot")),
+            "amount": str(sum_amounts(row["amount"] for row in parent["customer_incentive_category_breakdown"] if row["amount"] is not None))
+            if parent.get("customer_incentive_category_breakdown") else line.get("incentive_amount_decimal", line.get("incentive_amount")),
+            "status": parent["status"] if parent.get("status") in {"CANCELLED", "VOIDED"} else "Recorded at OC finalization",
+        }})
+    if terminal_order(quote) or terminal_order(order):
+        return success({"state": "closed", "recipient": None})
+    try:
+        projected = customer_incentive_snapshot(store, order or quote)
+    except (CalculationError, CustomerIncentiveConfigurationError):
+        return success({"state": "unavailable", "customer_id": customer_id, "recipient": None})
+    if not projected:
+        return success({"state": "unconfigured", "customer_id": customer_id, "recipient": None})
+    return success({"state": "projected", "customer_id": customer_id, "basis": "order" if order else "quotation",
+                    "recipient": {
+        "customer_id": projected["customer_id"],
+        "company": projected["customer_name_snapshot"],
+        "bearer": projected["bearer_name_snapshot"],
+        "designation": projected["designation_snapshot"],
+        "base": projected["base_amount_decimal"],
+        "categories": projected["category_breakdown"],
+        "rate": projected["percentage_snapshot"],
+        "amount": projected["amount_decimal"],
+    }})
+
+
+@bp.get("/<quotation_id>/incentive-allocation/employees")
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def quotation_incentive_employees(quotation_id: str):
+    from app.finance.quote_allocation import ELIGIBLE_ROLES, RATE_STATES, eligible_recipient, employee_projection
+    from app.finance.calculation import CalculationError, customer_base, percentage, sum_amounts
+    from app.finance.service import INCENTIVE_CATEGORIES
+
+    store = current_app.extensions["store"]
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if not _allocation_authorized(current_user() or {}, quote, store):
+        return failure("Quotation allocation access denied", status=403)
+
+    page = request.args.get("page", "1")
+    search = request.args.get("q", "").strip()
+    if not re.fullmatch(r"[0-9]{1,7}", page) or not 1 <= int(page) <= 1_000_000 or len(search) > 100 or "\x00" in search:
+        return failure("Invalid employee lookup page or search", status=422)
+
+    query = {"active": {"$ne": False}, "role_id": {"$in": sorted(ELIGIBLE_ROLES)}}
+    if search:
+        match = {"$regex": re.escape(search), "$options": "i"}
+        query["$or"] = [{"name": match}, {"_id": match}]
+
+    page_size = 25
+    # A unique sort key keeps page boundaries deterministic for identical names.
+    rows, total = store.list("users", query, page=int(page), limit=page_size, sort="_id", direction=1)
+    eligible_rows = [row for row in rows if eligible_recipient(row)]
+    rate_state = store.find_one(RATE_STATES, {"_id": quotation_id}) or {}
+    overrides = rate_state.get("overrides") or {}
+    employee_ids = [row["_id"] for row in eligible_rows]
+    configs, _ = store.list("incentive_configurations", {"$or": [
+        {"user_id": {"$in": employee_ids}}, {"recipient_user_id": {"$in": employee_ids}},
+    ]}, limit=10_000, sort="updated_at", direction=-1) if eligible_rows else ([], 0)
+    configured_by_user = {}
+    roles_by_user = {row["_id"]: row["role_id"] for row in eligible_rows}
+    for config in configs:
+        user_id = config.get("user_id") or config.get("recipient_user_id")
+        configured_role = config.get("recipient_role") or config.get("role")
+        if (user_id not in roles_by_user or
+                (configured_role and configured_role not in (roles_by_user[user_id], "*")) or
+                config.get("allocation_type") not in (None, "creator") or
+                str(config.get("scope") or "category").lower() != "category" or
+                config.get("category_id") not in INCENTIVE_CATEGORIES or
+                str(config.get("status") or "ENABLED").upper() not in {"ENABLED", "ACTIVE", "DISABLED", "INACTIVE", "NOT_CONFIGURED", "INHERIT"}):
+            continue
+        current = configured_by_user.setdefault(user_id, {})
+        current.setdefault(config["category_id"], (
+            0 if str(config.get("status") or "ENABLED").upper() in {"DISABLED", "INACTIVE"}
+            else None if str(config.get("status") or "ENABLED").upper() in {"NOT_CONFIGURED", "INHERIT"}
+            else config.get("rate", config.get("incentive_percentage"))
+        ))
+
+    def configured_rates(row):
+        saved = row.get("incentive_rates")
+        rates = {**configured_by_user.get(row["_id"], {}), **(saved if isinstance(saved, dict) else {})}
+        result = {}
+        for category in INCENTIVE_CATEGORIES:
+            if category not in rates:
+                continue
+            try:
+                result[category] = str(percentage(rates[category]))
+            except (CalculationError, TypeError, ValueError):
+                # An invalid saved rate is unavailable, never an invented 0%.
+                result[category] = None
+        return result
+
+    try:
+        items = []
+        for row in eligible_rows:
+            rates = configured_rates(row)
+            order_rates = {**rates, **overrides.get(row["_id"], {})}
+            projection = employee_projection(store, quote, row, order_rates)
+            items.append({"_id": row["_id"], "name": row.get("name") or row["_id"],
+                          "role_id": row["role_id"], "eligible": True,
+                          "configured_rates": rates, "order_rates": order_rates,
+                          "overridden": row["_id"] in overrides, "projection": projection})
+    except (CalculationError, ValueError) as exc:
+        return failure(str(exc), status=422, error="INVALID_QUOTE_PROJECTION")
+    projected = [item["projection"]["total"] for item in items]
+    try:
+        quote_value_eur = str(customer_base(quote)[0])
+    except CalculationError:
+        quote_value_eur = None
+    return success({
+        "items": items,
+        "page": int(page), "page_size": page_size, "total": total,
+        "quote_value_eur": quote_value_eur,
+        "combined_hypothetical_total": str(sum_amounts(projected)) if projected and all(value is not None for value in projected) else None,
+    })
+
+
+@bp.route("/<quotation_id>/incentive-allocation/order-rates", methods=["GET", "POST"])
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def quotation_order_rates(quotation_id: str):
+    from app.finance import quote_allocation as allocation
+    from app.finance.calculation import CalculationError
+    from app.finance.publication import PublicationError
+
+    store = current_app.extensions["store"]
+    actor = current_user() or {}
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if not _allocation_authorized(actor, quote, store):
+        return failure("Quotation allocation access denied", status=403)
+    if request.method == "GET":
+        state = store.find_one(allocation.RATE_STATES, {"_id": quotation_id}) or {}
+        return success({"revision": state.get("revision", 0), "overrides": state.get("overrides") or {}})
+    try:
+        return success(allocation.save_order_rates(store, quotation_id, actor["_id"],
+            request.get_json(silent=True), lambda fresh, current: _allocation_authorized(fresh, current, store)))
+    except CalculationError as exc:
+        return failure(str(exc), status=422, error="INVALID_QUOTATION_RATES")
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+
+
+@bp.post("/<quotation_id>/incentive-allocation/order-rates/preview")
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def preview_quotation_order_rates(quotation_id: str):
+    from app.finance import quote_allocation as allocation
+    from app.finance.calculation import CalculationError, sum_amounts
+
+    store = current_app.extensions["store"]
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if not _allocation_authorized(current_user() or {}, quote, store):
+        return failure("Quotation allocation access denied", status=403)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {"changes"}:
+        return failure("Provide employee rate changes", status=422)
+    try:
+        changes = allocation.parse_rate_changes(payload["changes"])
+        if any(change["rates"] is None for change in changes):
+            raise CalculationError("Preview requires explicit category rates")
+        items = []
+        for change in changes:
+            user = store.find_one("users", {"_id": change["user_id"]})
+            if not allocation.eligible_recipient(user):
+                raise CalculationError("An employee is no longer eligible")
+            items.append(allocation.employee_projection(store, quote, user, change["rates"]))
+        totals = [item["total"] for item in items]
+        return success({"items": items, "combined_hypothetical_total":
+            str(sum_amounts(totals)) if totals and all(value is not None for value in totals) else None})
+    except CalculationError as exc:
+        return failure(str(exc), status=422, error="INVALID_QUOTATION_RATES")
+
+
+@bp.route("/<quotation_id>/incentive-allocation", methods=["GET", "POST"])
+@bp.get("/<quotation_id>/incentive-allocation/history", defaults={"section": "history"})
+@bp.post("/<quotation_id>/incentive-allocation/confirm", defaults={"section": "confirm"})
+@bp.get("/<quotation_id>/incentive-allocation/status", defaults={"section": "status"})
+@permission_required("quotations.view")
+@permission_required("incentives.manage")
+def quotation_incentive_allocation(quotation_id: str, section=None):
+    from app.finance import quote_allocation as allocation
+    from app.finance.calculation import CalculationError
+    from app.finance.publication import PublicationError, atomic
+    from app.finance.service import IncentiveConfigurationError
+    from app.finance.ledger import reconcile_ledger
+
+    store = current_app.extensions["store"]
+    actor = current_user() or {}
+    quote = store.find_one("quotations", {"_id": quotation_id})
+    if not _allocation_authorized(actor, quote, store):
+        return failure("Quotation allocation access denied", status=403)
+
+    def authorize(fresh, current_quote):
+        return _allocation_authorized(fresh, current_quote, store)
+
+    def read(tx):
+        allocation._authority(tx, quotation_id, actor["_id"], authorize)
+        state = tx.find_one(allocation.STATES, {"_id": quotation_id}) or {"revision": 0}
+        status = "VOIDED" if state.get("voided_at") else "LOCKED" if state.get("locked_at") else "EDITABLE"
+        if not state.get("revision") and quote.get("final_oc_id"):
+            status = "HISTORICAL"
+        if section == "history":
+            page = request.args.get("page", 1, type=int)
+            if page < 1 or page > 1_000_000:
+                raise CalculationError("Invalid history page")
+            rows, total = tx.list(allocation.REVISIONS, {"quotation_id": quotation_id}, page=page, limit=25,
+                                  sort="revision", direction=-1)
+            confirmations, _ = tx.list("audit_logs", {"entity": "quotation", "entity_id": quotation_id,
+                "action": "quotation.incentive_confirmed", "metadata.revision": {"$in": [row["revision"] for row in rows]}},
+                limit=len(rows) or 1, sort="timestamp", direction=-1)
+            return {"items": rows, "confirmations": [{"revision": row["metadata"]["revision"],
+                "actor_id": row["user_id"], "at": row["timestamp"]} for row in confirmations],
+                "total": total, "page": page, "status": status}
+        if section == "status":
+            parent_id = state.get("incentive_id")
+            report = reconcile_ledger(tx) if parent_id else None
+            raw = [entry for entry in report["entries"] if entry.get("source_incentive_id") == parent_id] if report else []
+            ids = {entry["_id"] for entry in raw}
+            return {**state, "status": status, "ledger": None if report is None else {
+                "reconciled": not any(issue.get("source_incentive_id") == parent_id or issue.get("entry_id") in ids
+                                      for issue in report["discrepancies"]),
+                "entries": [entry for entry in report["settlement_entries"] if entry["accrual_entry_id"] in ids],
+                "movements": [{key: entry.get(key) for key in ("_id", "entry_type", "recipient_id", "recipient_category",
+                    "amount_decimal", "currency", "quote_revision_id", "source_accrual_id", "original_publication_id")}
+                    for entry in raw if entry.get("entry_type") in {allocation.ADJUSTMENT, allocation.ADDITION, "ACCRUAL_REVERSAL"}]}}
+        return {**state, "status": status,
+                "current": tx.find_one(allocation.REVISIONS, {"_id": allocation.revision_id(quotation_id, state["revision"])})}
+
+    try:
+        if request.method == "GET":
+            return success(atomic(store, read))
+        payload = request.get_json(silent=True)
+        if section == "confirm":
+            if not isinstance(payload, dict) or set(payload) != {"revision"}:
+                raise CalculationError("Provide the current revision")
+            return success(allocation.confirm(store, quotation_id, actor["_id"], payload["revision"], authorize))
+        return success(allocation.save(store, quotation_id, actor["_id"], payload, authorize), status=201)
+    except (CalculationError, IncentiveConfigurationError) as exc:
+        return failure(str(exc), status=422, error="INVALID_QUOTE_ALLOCATION")
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
 
 
 @bp.patch("/<quotation_id>")
@@ -384,7 +710,7 @@ def update_quotation(quotation_id: str):
         version = _record_quotation_version(store, updated, actor=current_user() or {}, reason=str(payload.get("change_note") or "Quotation revised"), previous_version_id=f"{quotation_id}-v{previous_version:02d}")
         _archive_quotation_version(store, updated, version)
     audit("quotation.update", "quotation", quotation_id, {"fields": sorted(changes)})
-    return success(updated, "Quotation updated")
+    return success(_public_quotation(updated), "Quotation updated")
 
 
 @bp.post("/<quotation_id>/versions/<version_id>/workdrive/retry")
@@ -535,10 +861,21 @@ def send_quotation(quotation_id: str):
             current_app.logger.exception("quotation email failed diagnostic_id=%s stage=pdf_generation", diagnostic_id)
             mark_failed(error_code="PDF_GENERATION_FAILED", diagnostic_id=diagnostic_id, stage="pdf_generation")
             return failure("Quotation PDF could not be generated.", status=503, error="PDF_GENERATION_FAILED", diagnostic_id=diagnostic_id, stage="pdf_generation")
+        version_id = f"{quotation_id}-v{int(row.get('version') or 1):02d}"
+        version = store.find_one("quotation_versions", {"_id": version_id}) or {}
+        # The saved PDF remains immutable. Its signer snapshot is also the
+        # email image when the same authenticated user sends this version.
+        saved_signer = version.get("signature_snapshot")
+        signature = saved_signer if isinstance(saved_signer, dict) and saved_signer.get("actor_user_id") == sent_by else _profile_signature(user)
+        inline_png = _signature_png(signature["content"]) if isinstance(signature, dict) and isinstance(signature.get("content"), bytes) else None
+        html = f"<div style='font-family:Arial,sans-serif'><h2>Moneda Technologies</h2>{message}</div>"
+        attachments = [{"filename": f"{row['quotation_number']}.pdf", "content": base64.b64encode(pdf).decode("ascii")}]
+        if inline_png:
+            html += "<div style='margin-top:16px'><img src='cid:moneda-quotation-signature' alt='Sender signature' style='display:block;max-width:190px;max-height:68px;width:auto;height:auto'></div>"
+            attachments.append({"filename": "quotation-signature.png", "content": inline_png, "inline_cid": "moneda-quotation-signature"})
         result = current_app.extensions["email_service"].send_quotation(
             to=[recipient], subject=subject,
-            html=f"<div style='font-family:Arial,sans-serif'><h2>Moneda Technologies</h2>{message}</div>",
-            attachments=[{"filename": f"{row['quotation_number']}.pdf", "content": base64.b64encode(pdf).decode("ascii")}],
+            html=html, attachments=attachments,
             sender_user_email=sender_email,
             request_id=request_id,
         )
@@ -579,7 +916,8 @@ def send_quotation(quotation_id: str):
         "title": f"Quotation {row['quotation_number']} {'sent again' if send_event == 'resend' else 'sent'}", "quotation_id": quotation_id, "read": False,
     })
     audit("quotation.send", "quotation", quotation_id, {"number": row["quotation_number"]})
-    return success(updated, "Quotation sent again successfully" if send_event == "resend" else "Quotation sent")
+    return success(_public_quotation(updated) if updated else None,
+                   "Quotation sent again successfully" if send_event == "resend" else "Quotation sent")
 
 
 @bp.get("/<quotation_id>/communications")
@@ -649,10 +987,10 @@ def restore_quotation(quotation_id: str):
     if not _accessible(row):
         return failure("Quotation access denied", status=403)
     if str(row.get("status") or "").strip().lower() != "archived":
-        return success(row, "Quotation is not archived")
+        return success(_public_quotation(row), "Quotation is not archived")
     restored = store.update_one("quotations", {"_id": quotation_id}, {"status": "Draft", "archived_at": None, "archived_by": None}) or row
     audit("QUOTATION_RESTORED", "quotation", quotation_id, {"previous_state": "archived", "new_state": "Draft"})
-    return success(restored, "Quotation restored")
+    return success(_public_quotation(restored), "Quotation restored")
 
 
 @bp.post("/<quotation_id>/whatsapp")

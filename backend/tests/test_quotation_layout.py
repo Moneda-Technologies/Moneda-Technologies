@@ -3,11 +3,75 @@ from __future__ import annotations
 from datetime import timedelta
 from io import BytesIO
 
+import pytest
 from pypdf import PdfReader
 
 from app.quotations.pdf import _display_date, _line_configuration
 from app.quotations.pdf import render_quotation_pdf
 from app.repositories.store import utcnow
+
+
+@pytest.mark.parametrize(
+    ("line_count", "long_description", "table_pages"),
+    [(1, False, [1]), (10, False, [2]), (17, False, None), (30, False, None), (17, True, None)],
+)
+def test_quotation_pdf_paginates_product_rows(app, line_count, long_description, table_pages):
+    lines = [
+        {
+            "product_name": f"Synthetic Product {index:02}",
+            "description": (
+                f"Description {index:02} start "
+                + "Compatible with high-speed commercial sheet-fed production. " * 8
+                + f"Description {index:02} end"
+                if long_description else "Commercial sheet-fed packaging for conventional inks"
+            ),
+            "configuration": {"thickness_mm": 1.96, "length": 1000, "width": 1000 + index, "format_type": "cut_format"},
+            "quantity": 1, "unit_price": 42, "line_total": 41.37, "discount_percent": 1.5,
+        }
+        for index in range(1, line_count + 1)
+    ]
+    grand_total = round(41.37 * line_count, 2)
+    with app.app_context():
+        document = render_quotation_pdf({
+            "quotation_number": "SYNTHETIC", "currency": "EUR", "lines": lines,
+            "totals": {"subtotal": 42 * line_count, "discount_amount": 0.63 * line_count, "grand_total": grand_total},
+        })
+
+    assert document.startswith(b"%PDF-")
+    reader = PdfReader(BytesIO(document), strict=True)
+    pages = [page.extract_text() for page in reader.pages]
+    for index, (page, text) in enumerate(zip(reader.pages, pages), start=1):
+        assert float(page.mediabox.width) == pytest.approx(595.276, abs=0.01)
+        assert float(page.mediabox.height) == pytest.approx(841.89, abs=0.01)
+        assert f"Page {index}\n" in text
+    pages_with_products = []
+    for index, text in enumerate(pages, start=1):
+        if "Synthetic Product" in text:
+            pages_with_products.append(index)
+            assert text.count("PRODUCT AND DESCRIPTION") == 1
+            assert text.index("PRODUCT AND DESCRIPTION") < text.index("Synthetic Product")
+    if table_pages is None:
+        assert len(pages_with_products) > 1
+    else:
+        assert pages_with_products == table_pages
+        if line_count == 1:
+            assert len(pages) == 1
+
+    text = "\n".join(pages)
+    cursor = 0
+    for index, line in enumerate(lines, start=1):
+        name = line["product_name"]
+        assert text.count(name) == 1
+        cursor = text.index(name, cursor) + len(name)
+        row_page = next(page for page in pages if name in page)
+        assert f"Size: 1000 x {1000 + index} mm" in row_page
+        if long_description:
+            start = row_page.index(f"Description {index:02} start")
+            end = row_page.index(f"Description {index:02} end", start)
+            assert "\n" in row_page[start:end]
+    assert text.count("1.5% discount") == line_count
+    assert text.count("Grand total") == 1
+    assert f"EUR {grand_total:,.2f}" in text[text.index("Grand total", cursor):]
 
 
 def test_customer_facing_pdf_template_has_four_columns_equal_stripe_and_conditional_discounts(app):

@@ -109,6 +109,8 @@ def expected_entries(parent):
                 "configuration_version": _required(line.get("configuration_version_snapshot"), "configuration fingerprint")},
             "original_percentage_decimal": str(rate), "calculation_base_decimal": str(base),
             "currency": currency, "amount_decimal": str(amount),
+            **({"initial_quote_revision_id": f"{parent['quotation_id']}:{parent['quote_allocation_revision']}"}
+               if parent.get("quote_allocation_revision") is not None else {}),
         })
     internal = [row["amount_decimal"] for row in result if row["recipient_category"] != "CUSTOMER_INCENTIVE"]
     if sum_amounts(internal) != _exact(parent["gross_incentive_amount_decimal"], "internal gross"):
@@ -218,9 +220,10 @@ def reconcile_ledger(store):
 def _reconcile(store):
     from app.finance.review import historical_review
     from app.finance.settlements import MOVEMENT_TYPES, project
+    from app.finance.quote_allocation import ADDITION
     parents = {row["_id"]: row for row in _all(store, "incentives")}
     all_entries = list(_all(store, COLLECTION))
-    entries = [row for row in all_entries if row.get("entry_type") not in MOVEMENT_TYPES]
+    entries = [row for row in all_entries if row.get("entry_type") not in MOVEMENT_TYPES | {ADDITION}]
     allocation_groups = defaultdict(list)
     allocation_history = []
     for allocation in _all(store, "incentive_allocations"):
@@ -287,7 +290,8 @@ def _reconcile(store):
                 for row in expected:
                     if row["source_product_line_id"] is not None and row["source_product_line_id"] not in line_ids:
                         issue("MISSING_PRODUCT_LINE_REFERENCE", parent_id, row["_id"])
-        if str(parent.get("status") or "").upper() == "CANCELLED" or any(str((row or {}).get("status") or "").upper() in {"CANCELLED", "DELETED"} for row in (source, final)):
+        voided_quote = parent.get("quote_allocation_revision") is not None and parent.get("status") == "VOIDED"
+        if not voided_quote and (str(parent.get("status") or "").upper() == "CANCELLED" or any(str((row or {}).get("status") or "").upper() in {"CANCELLED", "DELETED"} for row in (source, final))):
             issue("CANCELLED_SOURCE_REQUIRES_REVIEW", parent_id)
         # Zero detection is not a reconstruction of historical paid precision.
         activity = False
@@ -385,6 +389,17 @@ def _reconcile(store):
             "recorded_accrual_decimal": str(amount), "entry_count": len(relevant),
             "balance_basis": "RECORDED_ACCRUALS_ONLY", "reconciliation_status": "REVIEW_REQUIRED" if review else "RECONCILED"})
     financial = project(store)
+    effective = {(row["recipient_category"], row["recipient_id"], row["currency"]): row for row in financial["balances"]}
+    by_balance = {_balance_key(row): row for row in balances}
+    for key, row in effective.items():
+        if key not in by_balance:
+            balances.append({"recipient_category": key[0], "recipient_id": key[1], "currency": key[2],
+                             "recorded_accrual_decimal": "0", "entry_count": 0,
+                             "balance_basis": "RECORDED_ACCRUALS_ONLY",
+                             "reconciliation_status": "REVIEW_REQUIRED" if financial["discrepancies"] else "RECONCILED"})
+            by_balance[key] = balances[-1]
+        by_balance[key].update(adjusted_accrual_decimal=row["accrued_decimal"],
+                              available_decimal=row["available_decimal"])
     issues.extend(financial["discrepancies"])
     return {"ledger_version": VERSION, "read_only": True, "complete": not issues,
         "balance_basis": "RECORDED_ACCRUALS_ONLY", "entries": all_entries, "balances": balances,

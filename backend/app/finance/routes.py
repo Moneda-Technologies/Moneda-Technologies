@@ -41,7 +41,7 @@ from app.finance.publication import (
     audit_event, confirm_receipt, source_order,
     require_receipt_source_live,
 )
-from app.finance.receipt_policy import receipt_eur
+from app.finance.receipt_policy import is_legacy_zero_confirmed_receipt, receipt_eur
 from app.services.business_logic import accessible_user_ids
 
 
@@ -211,7 +211,8 @@ def _incentive_recipient_ids(row: dict) -> set[str]:
         for field in ("recipient_user_id", "salesperson_id", "manager_user_id", "creator_user_id")
         if row.get(field)
     }
-    for line in row.get("incentive_lines") or []:
+    from app.finance.quote_allocation import effective_lines
+    for line in effective_lines(_store(), row):
         if isinstance(line, dict) and line.get("recipient_user_id"):
             recipients.add(str(line["recipient_user_id"]))
     transaction_id = incentive_transaction_id(row)
@@ -244,6 +245,7 @@ def _customer_incentive_line(line: dict) -> bool:
 
 
 CUSTOMER_INCENTIVE_SNAPSHOT_FIELDS = (
+    "customer_incentive_category_breakdown",
     "customer_incentive_enabled_snapshot", "customer_incentive_bearer_name_snapshot",
     "customer_incentive_designation_snapshot", "customer_incentive_bearer_designation_snapshot",
     "customer_incentive_percentage_snapshot", "customer_incentive_base_amount_eur",
@@ -273,6 +275,7 @@ def _serialize_incentive_for_actor(
         "calculation_engine_version", "commission_publication_id", "commission_ledger_version", "commission_publication_state",
         "source_order_id", "final_oc_id", "pricing_snapshot_at", "pricing_snapshot_source", "incentive_source_context",
         "cancelled_at", "cancelled_by", "cancelled_reason", "financial_locked", "salesperson_id",
+        "voided_at", "voided_by", "void_reason",
     }
     result = {key: row[key] for key in public_fields if key in row}
     if isinstance(result.get("incentive_source_context"), dict):
@@ -640,6 +643,7 @@ def _payment_rollup(order: dict, payments: list[dict], current_id: str) -> dict:
         receipt_eur(row, strict_currency=True)
         for row in payments
         if str(row.get("_id") or "") != current_id and is_confirmed_payment(row)
+        and not is_legacy_zero_confirmed_receipt(row)
     ) if not rollup["payment_review"] else None
     return {
         **rollup,
@@ -708,7 +712,8 @@ def _is_final_invoice(row: dict) -> bool:
 def _payment_summary(rows: list[dict], actor: dict) -> dict:
     """Return finance aggregates from the actor's authorized immutable OCs."""
     store = _store()
-    confirmed = [row for row in rows if str(row.get("status") or "").upper() == PAYMENT_STATUS_CONFIRMED]
+    confirmed = [row for row in rows if str(row.get("status") or "").upper() == PAYMENT_STATUS_CONFIRMED
+                 and not is_legacy_zero_confirmed_receipt(row)]
     awaiting = [row for row in rows if str(row.get("status") or "").upper() in {PAYMENT_STATUS_AWAITING, "AWAITING BANK CONFIRMATION"}]
     current, _ = store.list("order_confirmations", {"status": {"$ne": "Deleted"}}, limit=100_000)
     legacy, _ = store.list("orders", {"status": {"$ne": "Deleted"}}, limit=100_000)
@@ -1231,7 +1236,7 @@ def list_incentives():
         return failure("You do not have permission to view incentives", status=403)
     query: dict = {}
     if str(request.args.get("include_cancelled") or "").lower() not in {"1", "true", "yes"}:
-        query["status"] = {"$ne": "CANCELLED"}
+        query["status"] = {"$nin": ["CANCELLED", "VOIDED"]}
     # Superadmin has company-wide visibility. Admins are restricted to their
     # assigned customer scope; sales people and managers remain restricted to
     # their own OC relationships.
@@ -1384,7 +1389,7 @@ def list_customer_incentives():
         return failure("Customer incentive visibility is disabled", status=403, error="customer_incentive_visibility_denied")
     global_scope = str(actor.get("role_id") or "") == "superadmin"
     allowed_ids = set(customer_access_ids_for_user(str(actor.get("_id") or ""))) if not global_scope else set()
-    rows, _ = store.list("incentives", {"status": {"$ne": "CANCELLED"}}, limit=min(int(request.args.get("limit", 500)), 500))
+    rows, _ = store.list("incentives", {"status": {"$nin": ["CANCELLED", "VOIDED"]}}, limit=min(int(request.args.get("limit", 500)), 500))
     search = str(request.args.get("search") or "").strip().casefold()
     result: list[dict] = []
     for row in rows:
@@ -1507,6 +1512,8 @@ def cancel_incentive(incentive_id: str):
     actor = current_user() or {}
     if not _can_view_incentive(row, actor):
         return failure("Incentive access denied", status=403)
+    if row.get("quote_allocation_revision") is not None:
+        return failure("Cancel the source order to void its managed allocation", status=409)
     from app.finance.settlements import require_reversed
     require_reversed(store, [row])
     status = str(row.get("status") or "").upper()
@@ -1585,7 +1592,7 @@ def confirm_incentive_payment(incentive_id: str):
     incentive = store.find_one("incentives", {"_id": incentive_id})
     if not incentive:
         return failure("Incentive not found", status=404)
-    if str(incentive.get("status") or "").upper() == "CANCELLED":
+    if str(incentive.get("status") or "").upper() in {"CANCELLED", "VOIDED"}:
         return failure("Cancelled commission requires an explicit adjustment workflow", status=409, error="COMMISSION_ADJUSTMENT_REQUIRED")
     if incentive.get("payment_confirmation_date"):
         return success(recompute_incentive_totals(store, incentive_id) or incentive, "Payment already confirmed")

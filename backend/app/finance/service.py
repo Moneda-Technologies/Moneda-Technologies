@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from functools import wraps
 import hashlib
 import json
+import logging
 from typing import Any
 
 from app.repositories.store import utcnow
@@ -19,6 +20,7 @@ from app.services.business_logic import (
     normalize_client_type,
     normalize_price_list_account_type,
     resolve_incentive_configuration,
+    resolve_incentive_maximum,
     resolve_incentive_rate,
     IncentiveConfigurationValidationError,
     validate_customer_incentive_config,
@@ -162,8 +164,8 @@ def payment_rollup(order: dict[str, Any], payments: list[dict[str, Any]], *, str
     paid totals and customer credit. This is the authoritative payment state
     machine used by both Banking and Order Confirmation views.
     """
-    confirmed = [row for row in payments if is_confirmed_payment(row)]
-    from app.finance.receipt_policy import invoice_eur, receipt_eur
+    from app.finance.receipt_policy import invoice_eur, is_legacy_zero_confirmed_receipt, receipt_eur
+    confirmed = [row for row in payments if is_confirmed_payment(row) and not is_legacy_zero_confirmed_receipt(row)]
     invoice_amount = invoice_eur(order, strict_currency=strict_currency)
     confirmed_received = sum_amounts(receipt_eur(row, strict_currency=strict_currency) for row in confirmed)
     remaining_balance = max(sum_amounts([invoice_amount, confirmed_received.copy_negate()]), Decimal(0))
@@ -430,7 +432,7 @@ class _StartupPaymentPlan:
 def _preflight_payment_repair(store):
     """Validate the complete proposed batch without changing receipt/history data."""
     from app.finance.publication import PublicationError, source_order
-    from app.finance.receipt_policy import receipt_eur, terminal_order
+    from app.finance.receipt_policy import is_legacy_zero_confirmed_receipt, receipt_eur, terminal_order
     from app.repositories.store import ensure_utc
 
     def invalid():
@@ -463,6 +465,11 @@ def _preflight_payment_repair(store):
                 invalid()
             order_ids.add(references[0])
             sources.add(roots[0]["_id"])
+            if is_legacy_zero_confirmed_receipt(row):
+                logging.getLogger(__name__).warning(
+                    "receipt_repair legacy_zero_confirmed_ignored payment_id=%s source_order_id=%s",
+                    row["_id"], roots[0]["_id"],
+                )
             if normalized_payment_status(row.get("status")) != "PAID":
                 continue
             if any(terminal_order(parent) for parent in parents):
@@ -588,6 +595,7 @@ def build_incentive_lines(
     *,
     allocation_type: str = "creator",
     recipient_type: str | None = None,
+    quote_rates: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Create immutable category/rate snapshots for one incentive recipient."""
     if not recipient or not recipient.get("_id"):
@@ -618,9 +626,27 @@ def build_incentive_lines(
             store, recipient=recipient, client_type=order.get("client_type_at_creation"),
             category_id=category_id, customer_id=order.get("customer_id"),
             product_id=product_id, allocation_type=allocation_type, strict=True,
+            include_explicit_maximum=quote_rates is not None and category_id in quote_rates,
         )
         status = str(resolved.get("status") or "NOT_CONFIGURED").upper()
         configured_rate = resolved.get("rate")
+        if quote_rates is not None and category_id in quote_rates:
+            override = percentage(quote_rates[category_id])
+            ceiling = resolved.get("explicit_maximum_rate")
+            if ceiling is None and status == "NOT_CONFIGURED":
+                ceiling = resolve_incentive_maximum(
+                    store, recipient=recipient, client_type=order.get("client_type_at_creation"),
+                    category_id=category_id, customer_id=order.get("customer_id"),
+                    product_id=product_id, allocation_type=allocation_type, strict=True,
+                )
+            if override and (status == "DISABLED" or not resolved.get("eligible")):
+                raise CalculationError(f"Commission is disabled for recipient {recipient['_id']} / {category_id}")
+            if ceiling is not None and override > percentage(ceiling):
+                raise CalculationError(f"Quote rate exceeds the configured maximum for {category_id}")
+            status = "ENABLED" if override else "DISABLED"
+            configured_rate = str(override)
+            resolved = {**resolved, "status": status, "rate": configured_rate,
+                        "source": "QUOTE_ALLOCATION", "maximum_rate": ceiling}
         if status not in {"ENABLED", "DISABLED"} or configured_rate is None:
             raise CalculationError(f"Missing commission configuration for recipient {recipient['_id']} / {category_id}")
         rate = percentage(configured_rate)
@@ -735,25 +761,65 @@ def build_internal_incentive_lines(
 
 
 @_calculation_errors
+def freeze_customer_incentive(store: Any, order: dict[str, Any]) -> None:
+    """Store the conversion defaults separately from client-facing order data."""
+    from app.services.business_logic import customer_category_rates
+
+    customer = store.find_one("customers", {"_id": order.get("customer_id")}) or {}
+    values = {key: customer.get(key) for key in (
+        "have_to_give_incentive", "incentive_bearer_name", "incentive_designation",
+        "customer_incentive_percentage",
+    )}
+    values["customer_incentive_rates"] = customer_category_rates(customer)
+    store.insert_one("order_customer_incentive_configs", {"_id": order["_id"], **values})
+
+
 def customer_incentive_snapshot(store: Any, order: dict[str, Any]) -> dict[str, Any] | None:
     """Resolve and validate the customer configuration at OC creation time."""
     customer_id = order.get("customer_id") or order.get("customer_company_id") or order.get("company_id")
     customer = store.find_one("customers", {"_id": customer_id}) if customer_id else None
+    from app.services.business_logic import customer_category_rates
+
     customer = customer or {}
-    enabled = customer.get("have_to_give_incentive", False)
+    source_id = order.get("source_order_id") or (order.get("_id") if order.get("quotation_id") else None)
+    frozen = store.find_one("order_customer_incentive_configs", {"_id": source_id}) if source_id else None
+    settings = frozen if frozen is not None else customer
+    enabled = settings.get("have_to_give_incentive", False)
     if not enabled:
         return None
+    lines = order.get("lines") or order.get("products_snapshot") or []
+    rates = customer_category_rates(settings)
+    category_mode = bool(lines) or "customer_incentive_rates" in settings
     config, error = validate_customer_incentive_config(
-        enabled,
-        customer.get("incentive_bearer_name"),
-        customer.get("incentive_designation"),
-        customer.get("customer_incentive_percentage"),
+        enabled, settings.get("incentive_bearer_name"), settings.get("incentive_designation"),
+        settings.get("customer_incentive_percentage"), rates if category_mode else None,
     )
     if error or not config:
         raise CustomerIncentiveConfigurationError(error or "Customer incentive configuration is invalid")
-    rate = percentage(customer.get("customer_incentive_percentage"))
-    base, base_source = customer_base(order)
-    computed = calculate_lines([{"line_id": "customer-incentive", "base": base, "rate": rate}], "EUR")
+    breakdown = []
+    if category_mode:
+        bases = dict.fromkeys(INCENTIVE_CATEGORIES, Decimal(0))
+        for line in lines:
+            product = store.find_one("products", {"_id": line["product_id"]}) if line.get("product_id") else None
+            category = str(line.get("category_id") or line.get("category") or (product or {}).get("category_id") or "").strip().lower()
+            category = {"blanket": "blankets", "underpacking": "mpacks", "chemical": "chemicals"}.get(category, category)
+            if category in bases:
+                bases[category] += line_base(order, line)[0]
+        for category, base in bases.items():
+            rate = config["customer_incentive_rates"].get(category)
+            if base and rate is None:
+                raise CustomerIncentiveConfigurationError(f"Customer incentive rate missing for {INCENTIVE_CATEGORIES[category]}")
+            amount = calculate_lines([{"line_id": category, "base": base, "rate": rate}], "EUR")["total"] if rate is not None else None
+            breakdown.append({"category_id": category, "category": INCENTIVE_CATEGORIES[category],
+                              "base": str(base), "rate": str(rate) if rate is not None else None,
+                              "amount": str(amount) if amount is not None else None})
+        base = sum(bases.values(), Decimal(0))
+        total = sum_amounts(row["amount"] for row in breakdown if row["amount"] is not None)
+        rate, base_source = None, "eligible_product_categories"
+    else:
+        rate = percentage(settings.get("customer_incentive_percentage"))
+        base, base_source = customer_base(order)
+        total = calculate_lines([{"line_id": "customer-incentive", "base": base, "rate": rate}], "EUR")["total"]
     customer_snapshot = order.get("customer_snapshot") or order.get("customer_company_snapshot") or order.get("company_snapshot") or {}
     explicit_account_type = order.get("account_type_at_creation") or customer.get("account_type")
     if explicit_account_type:
@@ -771,11 +837,12 @@ def customer_incentive_snapshot(store: Any, order: dict[str, Any]) -> dict[str, 
         "enabled_snapshot": True,
         "bearer_name_snapshot": config["incentive_bearer_name"],
         "designation_snapshot": config["incentive_designation"],
-        "percentage_snapshot": float(rate),
+        "percentage_snapshot": float(rate) if rate is not None else None,
+        "category_breakdown": breakdown,
         "base_amount_eur": float(base),
         "base_amount_decimal": str(base),
-        "amount_eur": float(computed["total"]),
-        "amount_decimal": str(computed["total"]),
+        "amount_eur": float(total),
+        "amount_decimal": str(total),
         "base_source": base_source,
         "calculated_at": utcnow(),
         "configuration_version": hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest(),
@@ -784,7 +851,7 @@ def customer_incentive_snapshot(store: Any, order: dict[str, Any]) -> dict[str, 
 
 @_calculation_errors
 @atomic_creation
-def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: dict[str, Any] | None) -> dict[str, Any]:
+def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: dict[str, Any] | None, *, quote_allocation=None) -> dict[str, Any]:
     """Create the one immutable rate snapshot associated with an OC."""
     # Conversion requests can be retried after a network timeout.  The order
     # identifier is the natural idempotency key for its incentive snapshot;
@@ -802,29 +869,43 @@ def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: d
     if not order_id:
         raise CalculationError("Missing Order Confirmation identity")
     amount = float(rounded(decimal_value(order.get("order_amount", (order.get("totals") or {}).get("grand_total")), "Order amount")))
-    incentive_lines, creator, manager = build_internal_incentive_lines(store, order, salesperson)
+    if quote_allocation is None:
+        incentive_lines, creator, manager = build_internal_incentive_lines(store, order, salesperson)
+    else:
+        revision, incentive_lines = quote_allocation
+        incentive_lines = list(incentive_lines)
+        creator = store.find_one("users", {"_id": order.get("created_by_user_id")}) or salesperson or {}
+        manager = store.find_one("users", {"_id": order.get("manager_id_at_creation")}) if order.get("manager_id_at_creation") else None
     client_type = normalize_client_type(order.get("client_type_at_creation"))
     internal_lines = list(incentive_lines)
     customer_snapshot = customer_incentive_snapshot(store, order)
-    if customer_snapshot:
+    customer_rows = [
+        row for row in (customer_snapshot or {}).get("category_breakdown", []) if Decimal(row["base"]) and row["rate"] is not None
+    ]
+    if customer_snapshot and not customer_snapshot["category_breakdown"]:
+        customer_rows = [{"category_id": None, "category": "Customer Incentive", "base": customer_snapshot["base_amount_decimal"],
+                          "rate": customer_snapshot["percentage_snapshot"], "amount": customer_snapshot["amount_decimal"]}]
+    for row in customer_rows:
+        line_id = "customer-incentive" if row["category_id"] is None else f"customer-incentive:{row['category_id']}"
         incentive_lines.append({
-            "oc_line_id": "customer-incentive",
+            "oc_line_id": line_id,
             "product_id": None,
             "product_name": "Customer Incentive",
             "category_id": "customer_incentive",
-            "category_name": "Customer Incentive",
-            "product_amount": customer_snapshot["base_amount_eur"],
-            "incentive_rate_snapshot": customer_snapshot["percentage_snapshot"],
-            "incentive_amount": customer_snapshot["amount_eur"],
-            "product_amount_decimal": customer_snapshot["base_amount_decimal"],
-            "incentive_rate_decimal": str(percentage(customer_snapshot["percentage_snapshot"])),
-            "incentive_amount_decimal": customer_snapshot["amount_decimal"],
+            "category_name": row["category"],
+            "customer_product_category_id": row["category_id"],
+            "product_amount": float(row["base"]),
+            "incentive_rate_snapshot": float(row["rate"]),
+            "incentive_amount": float(row["amount"]),
+            "product_amount_decimal": row["base"],
+            "incentive_rate_decimal": str(percentage(row["rate"])),
+            "incentive_amount_decimal": row["amount"],
             "incentive_currency_snapshot": "EUR",
             "incentive_calculated_at": customer_snapshot["calculated_at"],
             "incentive_base_source": customer_snapshot["base_source"],
             "calculation_engine_version": ENGINE_VERSION,
             "configuration_version_snapshot": customer_snapshot["configuration_version"],
-            "source_oc_line_id": "customer-incentive",
+            "source_oc_line_id": line_id,
             "recipient_type": "CUSTOMER",
             "recipient_user_id": None,
             "recipient_role": "customer",
@@ -857,6 +938,7 @@ def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: d
         "master_currency": order.get("master_currency") or "EUR",
     }
     document = {
+        **({"quote_allocation_revision": revision["revision"]} if quote_allocation is not None else {}),
         "order_id": order.get("_id"),
         "oc_id": order.get("_id"),
         "quotation_id": order.get("quotation_id"),
@@ -884,6 +966,7 @@ def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: d
         "order_amount": amount,
         "incentive_percentage_snapshot": rate,
         "customer_incentive_enabled_snapshot": bool(customer_snapshot),
+        "customer_incentive_category_breakdown": customer_snapshot["category_breakdown"] if customer_snapshot else [],
         "customer_incentive_bearer_name_snapshot": customer_snapshot.get("bearer_name_snapshot") if customer_snapshot else None,
         "customer_incentive_designation_snapshot": customer_snapshot.get("designation_snapshot") if customer_snapshot else None,
         "customer_incentive_bearer_designation_snapshot": customer_snapshot.get("designation_snapshot") if customer_snapshot else None,
@@ -1021,5 +1104,11 @@ def recompute_incentive_totals(store: Any, incentive_id: str, *, persist=True) -
         if incentive.get("commission_ledger_version") != 1 and changes["status"] == "PAID":
             # Zero/missing legacy mirrors cannot prove a historical payment.
             changes["status"] = incentive.get("status")
+        if incentive.get("quote_allocation_revision") is not None:
+            from app.finance.quote_allocation import effective_lines
+            lines = effective_lines(store, incentive)
+            total = float(sum_amounts(line["incentive_amount_decimal"] for line in lines if line.get("recipient_type") != "CUSTOMER"))
+            changes.update(incentive_lines=lines, gross_incentive_amount=total,
+                           net_payable_incentive=total, remaining_amount=None)
         return {**incentive, **changes, **dates, "date_review_required": bool(date_issues), "date_review_fields": date_issues}
     return store.update_one("incentives", {"_id": incentive_id}, changes)

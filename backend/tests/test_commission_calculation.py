@@ -70,7 +70,7 @@ def test_customer_separate_master_base_snapshots_and_history(commission):
     original = deepcopy(order)
     result = create_incentive_for_order(store, order, user)
     assert result["gross_incentive_amount"] == 3
-    assert result["customer_incentive_amount_snapshot"] == 4.4  # Includes original order-level transport.
+    assert result["customer_incentive_amount_snapshot"] == 4.0  # Order-level transport has no eligible product category.
     assert [line["incentive_currency_snapshot"] for line in result["incentive_lines"]] == ["EUR", "EUR"]
     assert result["incentive_lines"][0]["product_amount_decimal"] == "100.00"
     assert result["incentive_lines"][0]["incentive_calculated_at"]

@@ -226,3 +226,80 @@ def test_quotation_persists_eur_master_and_conversion_snapshot(app, authenticate
     assert quote["lines"][0]["converted_price"] == quote["lines"][0]["unit_price"]
     assert "tax_amount" not in quote["lines"][0]
     assert "tax_amount" not in quote["totals"]
+
+
+def test_web_x_press_thickness_pricing_is_independent_and_preserves_snapshots(app, authenticated):
+    from io import BytesIO
+    from pathlib import Path
+
+    from pypdf import PdfReader
+
+    from app.services.seed import sync_blanket_catalog
+
+    store = app.extensions["store"]
+    g3, g8 = "mtech_web_x_press_g3", "mtech_web_x_press_g8"
+    legacy = {**store.find_one("products", {"_id": g8})["pricing"], "price": 70, "variant_prices": {}}
+    legacy.pop("manage_by_thickness")
+    store.update_one("products", {"_id": g8}, {"pricing": legacy, "price_updated_by": "previous-admin"})
+    store.insert_one("price_history", {
+        "_id": "legacy-web-price", "resource_id": g8, "product_id": g8, "changed_by": "previous-admin",
+    })
+    data = Path(app.config["DATA_DIRECTORY"])
+    sync_blanket_catalog(store, data)
+
+    def listing():
+        return authenticated.get("/api/v1/admin/pricing/products?family=blankets").json["data"]["items"]
+
+    rows = listing()
+    variants = {row["id"]: row for row in rows if "web_x_press" in row["id"]}
+    expected = {f"{g3}:109:1.7": 70, f"{g3}:110:1.96": 70, f"{g8}:109:1.93": 79, f"{g8}:110:1.96": 79}
+    assert {key: row["pricing"]["price_eur"] for key, row in variants.items()} == expected
+    account = authenticated.get("/api/v1/admin/price-lists?account_type=DEALER&category=blankets").json["data"]
+    assert {row["id"] for row in account["items"] if "web_x_press" in row["id"]} == set(expected)
+    unrelated = next(row for row in rows if row["id"] == "mtech_active_sf")
+
+    def payload(resource_id):
+        model, article, thickness = resource_id.split(":")
+        return {"company_id": "company-moneda-demo", "product_id": model, "currency": "EUR", "quantity": 1,
+                "configuration": {"thickness_mm": float(thickness), "article_no": article,
+                                  "length": 625, "width": 1600, "dimension_unit": "mm", "format_type": "cut_format"}}
+
+    def preview(resource_id):
+        request = payload(resource_id)
+        response = authenticated.post(f"/api/v1/products/{request['product_id']}/price-preview", json=request)
+        assert response.status_code == 200, response.json
+        return response.json["data"]["line"]
+
+    for key, price in expected.items():
+        line = preview(key)
+        assert (line["article_no"], line["base_unit_price_master"]) == (key.split(":")[1], price)
+
+    selected = f"{g8}:109:1.93"
+    assert authenticated.post("/api/v1/cart/items", json={**payload(selected), "customer_id": "company-moneda-demo"}).status_code == 201
+    quote = authenticated.post("/api/v1/quotations", json={"customer_id": "company-moneda-demo", "currency": "EUR"})
+    assert quote.status_code == 201, quote.json
+    saved = quote.json["data"]
+    assert saved["lines"][0]["article_no"] == "109"
+    assert saved["lines"][0]["line_total"] == 79
+    changed = authenticated.patch(f"/api/v1/admin/pricing/products/{selected}", json={"price_eur": 84})
+    assert changed.status_code == 200, changed.json
+    sync_blanket_catalog(store, data)
+    sync_blanket_catalog(store, data)
+    for key, price in expected.items():
+        assert preview(key)["base_unit_price_master"] == (84 if key == selected else price)
+        history = authenticated.get(f"/api/v1/admin/pricing/history/{key}").json["data"]
+        assert history["total"] == (1 if key == selected else 0)
+    refreshed = listing()
+    assert sum("web_x_press" in row["id"] for row in refreshed) == 4
+    assert next(row for row in refreshed if row["id"] == unrelated["id"])["pricing"] == unrelated["pricing"]
+    assert store.find_one("price_history", {"_id": "legacy-web-price"})["changed_by"] == "previous-admin"
+    assert store.find_one("products", {"_id": g8})["legacy_model_pricing"]["pricing"]["price"] == 70
+    quote_url = f"/api/v1/quotations/{saved['_id']}"
+    assert authenticated.get(quote_url).json["data"]["lines"] == saved["lines"]
+    pdf = authenticated.get(quote_url + "/pdf?preview=true")
+    assert pdf.status_code == 200
+    pdf_text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+    assert "109" in pdf_text and "79.00" in pdf_text
+    order = authenticated.post(quote_url + "/convert-to-order", json={})
+    assert order.status_code == 201, order.json
+    assert order.json["data"]["totals"]["grand_total"] == 79

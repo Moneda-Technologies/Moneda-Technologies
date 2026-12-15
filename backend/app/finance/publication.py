@@ -297,8 +297,9 @@ def reconcile_activation(store, reference, *, actor=None):
     if incentive.get("incentive_activation_date") or incentive.get("payment_confirmation_date") or str(incentive.get("status") or "").upper() == "PAID":
         return incentive
     receipts = store.list("payments", {"$or": [{key: value} for key in ("order_id", "oc_id") for value in references]}, limit=100_000)[0]
-    from app.finance.receipt_policy import receipt_eur
-    confirmed = [row for row in receipts if str(row.get("status") or "").upper() == PAYMENT_STATUS_CONFIRMED]
+    from app.finance.receipt_policy import is_legacy_zero_confirmed_receipt, receipt_eur
+    confirmed = [row for row in receipts if str(row.get("status") or "").upper() == PAYMENT_STATUS_CONFIRMED
+                 and not is_legacy_zero_confirmed_receipt(row)]
     if not confirmed:
         return incentive
     for row in confirmed:
@@ -345,6 +346,8 @@ def confirm_receipt(store, payment_id, actor):
         from app.finance.receipt_policy import invoice_eur
         invoice_eur(source, strict_currency=True)
         if payment.get("status") == PAYMENT_STATUS_CONFIRMED:
+            from app.finance.quote_allocation import maybe_lock
+            maybe_lock(tx, source, actor=actor)
             return {"payment": payment, "order": source, "incentive": None, "repeated": True}
         if payment.get("status") not in {PAYMENT_STATUS_AWAITING, "AWAITING BANK CONFIRMATION"}:
             raise PublicationError("Payment is not awaiting confirmation")
@@ -364,6 +367,8 @@ def confirm_receipt(store, payment_id, actor):
             "audit": [*(payment.get("audit") or []), {"action": "confirmed", "by": actor["_id"], "at": now}]})
         order = sync_order_payment_state(tx, reference) or source
         incentive = reconcile_activation(tx, reference, actor=actor)
+        from app.finance.quote_allocation import maybe_lock
+        maybe_lock(tx, source, actor=actor)
         audit_event(tx, actor, "payment.confirm", "payment", payment_id, {"order_id": reference, "incentive_id": (incentive or {}).get("_id")})
         from app.finance.effects import enqueue
         enqueue(tx, "receipt_notification", payment_id, f"payment-confirmed:{payment_id}", actor["_id"])
@@ -425,7 +430,10 @@ def publish_final(store, order_id, actor, prepare):
         final_record.update(commission_publication_id=operation_id, commission_publication_state="PUBLISHING")
         final = tx.insert_one("order_confirmations", final_record)
         salesperson = tx.find_one("users", {"_id": source.get("salesperson_id") or source.get("created_by_user_id")})
-        incentive = create_incentive_for_order(tx, final, salesperson)
+        from app.finance.quote_allocation import bind_initial, bind_publication
+        allocation = bind_initial(tx, source, final)
+        incentive = (create_incentive_for_order(tx, final, salesperson, quote_allocation=allocation) if allocation is not None
+                     else create_incentive_for_order(tx, final, salesperson))
         rows = validate_allocations(tx, incentive)
         metadata = {"commission_publication_id": operation_id, "commission_publication_state": "PUBLISHED", "commission_ledger_version": 1,
                     "source_order_id": source["_id"], "final_oc_id": final["_id"]}
@@ -447,6 +455,8 @@ def publish_final(store, order_id, actor, prepare):
         if quotation_id:
             tx.update_one("quotations", {"_id": quotation_id}, {"converted_oc_id": final["_id"],
                 "converted_oc_number": final.get("oc_number"), "final_oc_id": final["_id"], "finalized_at": now})
+        if allocation is not None:
+            bind_publication(tx, incentive)
         audit_event(tx, actor, "order.finalized", "order_confirmation", final["_id"],
                     {"source_order_id": source["_id"], "commission_publication_id": operation_id})
         from app.finance.effects import enqueue

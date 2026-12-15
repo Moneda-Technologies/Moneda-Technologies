@@ -40,6 +40,10 @@ export async function fetchPdfObjectUrl(path: string): Promise<PdfObjectUrl> {
   }
   const blob = await response.blob();
   if (!blob.size) throw new PdfViewerError("The PDF response was empty.", response.status);
+  return pdfObjectUrl(blob);
+}
+
+export function pdfObjectUrl(blob: Blob): PdfObjectUrl {
   const url = URL.createObjectURL(blob);
   let revoked = false;
   return {

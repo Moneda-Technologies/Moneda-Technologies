@@ -696,7 +696,10 @@ def test_sent_quotation_can_be_resent_without_duplication_and_logs_event(app, au
 
 def test_quotation_without_customer_email_accepts_one_off_recipient(app, authenticated):
     configure_product(app, base_price=10)
-    app.extensions["store"].update_one("customers", {"_id": COMPANY}, {"email": "-"})
+    app.extensions["store"].update_one("customers", {"_id": COMPANY}, {
+        "email": "-", "have_to_give_incentive": True, "incentive_bearer_name": "PrivacyTestBearer",
+        "incentive_designation": "PrivacyTestDesignation", "customer_incentive_percentage": 4,
+    })
     app.extensions["store"].update_one("users", {"_id": "user-demo-admin"}, {"email": "salesperson@monedatechnologies.com"})
     assert authenticated.post("/api/v1/cart/items", json={
         "company_id": COMPANY, "product_id": "mtech-mpack", "currency": "EUR", "quantity": 1,
@@ -712,6 +715,12 @@ def test_quotation_without_customer_email_accepts_one_off_recipient(app, authent
     stored = app.extensions["store"].find_one("quotations", {"_id": quotation_id})
     assert stored["to"] == ["recipient@example.com"]
     assert app.extensions["email_provider"].messages[-1]["to"] == ["recipient@example.com"]
+    message = app.extensions["email_provider"].messages[-1]
+    assert "PrivacyTestBearer" not in message["html"]
+    pdf = authenticated.get(f"/api/v1/quotations/{quotation_id}/pdf")
+    assert pdf.status_code == 200
+    pdf_text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+    assert "PrivacyTestBearer" not in pdf_text and "PrivacyTestDesignation" not in pdf_text
 
 
 def test_customer_specific_quotation_sequences_are_independent(app, authenticated, sample_customers):
@@ -1000,6 +1009,9 @@ def test_quotation_preview_validates_without_saving(app, authenticated):
         "payment_terms": "Advance", "proforma_validity_days": 30, "transport_mode": "by_consignee",
     })
     assert preview.status_code == 200
+    assert preview.mimetype == "application/json"
+    pdf = base64.b64decode(preview.json["data"]["preview_pdf_base64"], validate=True)
+    assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
     assert preview.json["data"]["quotation_number"] == "PREVIEW"
     assert preview.json["data"]["currency"] == "EUR"
     assert "tax_amount" not in preview.json["data"]["totals"]
@@ -1054,11 +1066,36 @@ def test_converted_order_keeps_quotation_number(authenticated):
         },
     })
     quote = authenticated.post("/api/v1/quotations", json={"customer_id": COMPANY, "currency": "EUR"}).json["data"]
+    employee = add_test_user(authenticated.application, "conversion-rate-employee")
+    authenticated.application.extensions["store"].update_one("users", {"_id": employee["_id"]}, {
+        "incentive_rates": {"blankets": 2},
+    })
+    rates_path = f"/api/v1/quotations/{quote['_id']}/incentive-allocation/order-rates"
+    saved_rates = authenticated.post(rates_path, json={"revision": 0, "request_id": "conversion-rate-save", "changes": [
+        {"user_id": employee["_id"], "rates": {"blankets": 3}},
+    ]})
+    assert saved_rates.status_code == 200, saved_rates.get_json()
+    assert authenticated.get(rates_path).json["data"]["overrides"] == {employee["_id"]: {"blankets": "3"}}
+    assert authenticated.application.extensions["store"].find_one("users", {"_id": employee["_id"]})["incentive_rates"] == {"blankets": 2}
+    store = authenticated.application.extensions["store"]
+    store.update_one("customers", {"_id": COMPANY}, {"have_to_give_incentive": True,
+        "incentive_bearer_name": "Synthetic frozen bearer", "incentive_designation": "Buyer",
+        "customer_incentive_rates": {"blankets": 1.5, "mpacks": 2, "chemicals": 0}}, upsert=True)
     converted = authenticated.post(f"/api/v1/quotations/{quote['_id']}/convert-to-order", json={})
     assert converted.status_code == 201
     order = converted.json["data"]
     assert order["quotation_id"] == quote["_id"]
     assert order["quotation_number"] == quote["quotation_number"]
+    assert order["quote_incentive_rate_revision"] == 1
+    assert order["quote_incentive_rate_overrides"] == {employee["_id"]: {"blankets": "3"}}
+    store.update_one("customers", {"_id": COMPANY}, {"customer_incentive_rates": {"blankets": 9},
+                     "incentive_bearer_name": "New default bearer"})
+    commission_url = f"/api/v1/quotations/{quote['_id']}/incentive-allocation/customer-commission"
+    commission = authenticated.get(commission_url).json["data"]
+    assert commission.get("basis") == "order", (commission, order.get("customer_id"), store.find_one("order_customer_incentive_configs", {"_id": order["_id"]}))
+    assert commission["recipient"]["bearer"] == "Synthetic frozen bearer"
+    assert commission["recipient"]["categories"][0]["rate"] == "1.5"
+    assert "Synthetic frozen bearer" not in converted.get_data(as_text=True)
     persisted_quote = authenticated.application.extensions["store"].find_one("quotations", {"_id": quote["_id"]})
     assert persisted_quote["status"] == "Converted to Order"
     assert persisted_quote["converted_order_id"] == order["_id"]

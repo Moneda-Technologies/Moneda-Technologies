@@ -50,17 +50,34 @@ def company_tax_values(company: dict[str, Any]) -> tuple[Any, str]:
     return 0, "no_tax"
 
 
+def _managed_thickness_variant(product: dict[str, Any], configuration: dict[str, Any]) -> dict[str, Any] | None:
+    if not product.get("pricing", {}).get("manage_by_thickness"):
+        return None
+    thickness = decimal_value(configuration.get("thickness_mm"), "thickness_mm")
+    return next((variant for variant in product.get("configuration", {}).get("thickness_variants", [])
+                 if Decimal(str(variant["thickness_mm"])) == thickness), None)
+
+
 def pricing_value(product: dict[str, Any], configuration: dict[str, Any] | None = None) -> tuple[Decimal, str, str]:
     pricing = product.get("pricing", {})
     raw_price = pricing.get("price", pricing.get("base_price"))
     variant_prices = pricing.get("variant_prices") or {}
+    status = product.get("pricing_status")
     if variant_prices:
         selected = decimal_value((configuration or {}).get("thickness_mm"), "thickness_mm")
         matched = next((value for key, value in variant_prices.items() if Decimal(str(key)) == selected), None)
         if matched is None:
             raise PricingUnavailable("EUR price is pending for the selected thickness")
         raw_price = matched
-    status = product.get("pricing_status")
+        if pricing.get("manage_by_thickness"):
+            key = next(key for key in variant_prices if Decimal(str(key)) == selected)
+            status = (pricing.get("thickness_price_metadata") or {}).get(key, {}).get("status", "configured")
+            if status in {"inactive", "pending"}:
+                raise PricingUnavailable("EUR price is unavailable for the selected thickness")
+            variant = _managed_thickness_variant(product, configuration or {})
+            supplied_article = (configuration or {}).get("article_no")
+            if variant and supplied_article and str(supplied_article) != str(variant["article_no"]):
+                raise PricingUnavailable("Article does not match the selected thickness")
     if status == "on_request":
         raise PricingUnavailable("Price is on request; an administrator must approve a EUR price before calculation")
     if raw_price is None:
@@ -494,8 +511,9 @@ def calculate_line(
     discount_amount = money(master_discount_amount * rate)
     discounted = money(master_total * rate)
 
+    variant = _managed_thickness_variant(product, configuration)
     result = {
-        "product_id": product["_id"], "article_no": product.get("article_no"),
+        "product_id": product["_id"], "article_no": variant["article_no"] if variant else product.get("article_no"),
         "client_type": client_type,
         "product_name": product["name"], "description": product.get("description", ""),
         "sku": product.get("sku"), "configuration": configuration,

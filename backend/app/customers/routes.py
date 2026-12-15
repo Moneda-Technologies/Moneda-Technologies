@@ -13,7 +13,7 @@ from app.services.audit import audit
 from app.customers.codes import available_customer_code, customer_code
 from app.customers.metadata import normalize_customer_profile, validation_message
 from app.customers.addresses import customer_address_view, customer_shipping_addresses, normalize_address, normalize_shipping_addresses
-from app.services.business_logic import normalize_client_type, customer_account_type, validate_customer_incentive_config
+from app.services.business_logic import customer_category_rates, normalize_client_type, customer_account_type, validate_customer_incentive_config
 from app.customers.assets import persist_company_asset, _safe_filename
 from app.services.workdrive import WorkDriveError
 
@@ -202,12 +202,12 @@ FIELDS = {
     "tax_profile", "custom_payment_days", "payment_terms_display",
     "client_type", "account_type",
     "billing_address_record", "shipping_addresses", "default_shipping_address_id", "default_price_list_id", "category_price_list_ids",
-    "have_to_give_incentive", "incentive_bearer_name", "incentive_designation", "customer_incentive_percentage",
+    "have_to_give_incentive", "incentive_bearer_name", "incentive_designation", "customer_incentive_percentage", "customer_incentive_rates",
     "incentive_visible_to_managers", "incentive_visible_to_salespersons",
 }
 
 CUSTOMER_INCENTIVE_FIELDS = {
-    "have_to_give_incentive", "incentive_bearer_name", "incentive_designation", "customer_incentive_percentage",
+    "have_to_give_incentive", "incentive_bearer_name", "incentive_designation", "customer_incentive_percentage", "customer_incentive_rates",
     "incentive_visible_to_managers", "incentive_visible_to_salespersons",
 }
 
@@ -280,7 +280,17 @@ def _customer_incentive_changes(raw: dict, existing: dict | None = None) -> tupl
     bearer = raw.get("incentive_bearer_name", existing.get("incentive_bearer_name"))
     designation = raw.get("incentive_designation", existing.get("incentive_designation"))
     percentage = raw.get("customer_incentive_percentage", existing.get("customer_incentive_percentage"))
-    value, error = validate_customer_incentive_config(enabled, bearer, designation, percentage)
+    rates = raw.get("customer_incentive_rates", existing.get("customer_incentive_rates"))
+    if "customer_incentive_rates" in raw:
+        if not isinstance(rates, dict):
+            return {}, "Customer incentive rates must be a category map"
+        rates = {**customer_category_rates(existing), **rates}
+
+    value, error = validate_customer_incentive_config(enabled, bearer, designation, percentage, rates)
+    if value is not None and "customer_incentive_percentage" in existing and rates is not None:
+        value["customer_incentive_percentage"] = existing["customer_incentive_percentage"]
+    if value is not None and not value["have_to_give_incentive"] and "customer_incentive_rates" in existing:
+        value["customer_incentive_rates"] = existing["customer_incentive_rates"]
     if value is not None:
         if value.get("have_to_give_incentive"):
             value["incentive_visible_to_managers"] = _as_bool(raw.get("incentive_visible_to_managers"), _as_bool(existing.get("incentive_visible_to_managers")))
@@ -508,6 +518,8 @@ def update_customer(customer_id: str):
             "new_bearer": changes.get("incentive_bearer_name", existing.get("incentive_bearer_name")),
             "previous_designation": existing.get("incentive_designation"),
             "new_designation": changes.get("incentive_designation", existing.get("incentive_designation")),
+            "previous_category_rates": existing.get("customer_incentive_rates"),
+            "new_category_rates": changes.get("customer_incentive_rates", existing.get("customer_incentive_rates")),
             "previous_percentage": existing.get("customer_incentive_percentage"),
             "new_percentage": changes.get("customer_incentive_percentage", existing.get("customer_incentive_percentage")),
             "previous_visible_to_managers": _as_bool(existing.get("incentive_visible_to_managers")),

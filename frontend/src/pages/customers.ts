@@ -15,6 +15,8 @@ import { beginCustomerContextChange, customerContextSignal, isCurrentCustomerCon
 const customerName = (customer: Customer) => customer.company_name ?? customer.name;
 let countryCataloguePromise: Promise<CountryMeta[]> | null = null;
 
+const customerIncentiveCategories = { blankets: "Blanket", mpacks: "Underpacking", chemicals: "Chemical" };
+
 function customerTypeDefaultPriceListId(accountType: string): string {
   return accountType === "DEALER" ? "underpacking-dealer" : accountType === "DISTRIBUTOR" ? "underpacking-distributor" : "";
 }
@@ -122,7 +124,10 @@ function customerForm(countries: CountryMeta[], existing?: Customer, priceLists:
             <div class="customer-incentive-notice"><i data-lucide="info"></i><span>This incentive configuration is managed by Superadmins only.</span></div>
             <label>Have to give incentive<select name="have_to_give_incentive"><option value="false" ${!incentiveEnabled ? "selected" : ""}>No</option><option value="true" ${incentiveEnabled ? "selected" : ""}>Yes</option></select></label>
             <div class="customer-incentive-fields" ${incentiveEnabled ? "" : "hidden"}>
-              <div class="customer-form-fields"><label>Incentive Bearer Name *<input name="incentive_bearer_name" value="${escapeHtml(existing?.incentive_bearer_name ?? "")}" placeholder="Purchase Manager"><small class="field-error" data-error-for="incentive_bearer_name"></small></label><label>Designation *<input name="incentive_designation" value="${escapeHtml(existing?.incentive_designation ?? "")}" placeholder="Procurement Head"><small class="field-error" data-error-for="incentive_designation"></small></label><label class="customer-form-field-wide">Incentive Percentage *<select name="customer_incentive_percentage"><option value="">Select percentage</option>${incentivePercentages.map((value) => `<option value="${value}" ${Number(existing?.customer_incentive_percentage) === value ? "selected" : ""}>${value.toFixed(1)}%</option>`).join("")}</select><small>Available options: 0.5% to 20% (in 0.5% increments).</small><small class="field-error" data-error-for="customer_incentive_percentage"></small></label></div>
+              <div class="customer-form-fields"><label>Incentive Bearer Name *<input name="incentive_bearer_name" value="${escapeHtml(existing?.incentive_bearer_name ?? "")}" placeholder="Purchase Manager"><small class="field-error" data-error-for="incentive_bearer_name"></small></label><label>Designation *<input name="incentive_designation" value="${escapeHtml(existing?.incentive_designation ?? "")}" placeholder="Procurement Head"><small class="field-error" data-error-for="incentive_designation"></small></label><fieldset class="customer-form-field-wide customer-incentive-visibility"><legend>Customer Incentive Configuration</legend><div class="customer-form-fields">${Object.entries(customerIncentiveCategories).map(([key, label]) => {
+                const rate = existing?.customer_incentive_rates ? existing.customer_incentive_rates[key] : existing?.customer_incentive_percentage;
+                return `<label>${label}<select name="customer_rate_${key}"><option value="">Not configured</option>${[0, ...incentivePercentages].map(value => `<option value="${value}" ${rate === value ? "selected" : ""}>${value.toFixed(2)}%</option>`).join("")}</select></label>`;
+              }).join("")}</div><small>0% explicitly excludes the category. Rates use 0.5% steps up to 20%.</small></fieldset></div>
               <fieldset class="customer-incentive-visibility"><legend><i data-lucide="eye"></i>Incentive Visibility</legend><p>Control who can view this customer's incentive information.</p><label class="customer-switch"><input type="checkbox" name="incentive_visible_to_managers" ${incentiveVisibleToManagers ? "checked" : ""}><span class="customer-switch-track"></span><span><strong>Show to Managers</strong><small>Allow managers to view this customer's incentive.</small></span></label><label class="customer-switch"><input type="checkbox" name="incentive_visible_to_salespersons" ${incentiveVisibleToSalespersons ? "checked" : ""}><span class="customer-switch-track"></span><span><strong>Show to Sales Persons</strong><small>Allow sales persons to view this customer's incentive.</small></span></label></fieldset>
             </div>
           </div>
@@ -380,10 +385,13 @@ export async function openCustomerEditor(
     if (isSuperadmin && String(value.have_to_give_incentive) === "true") {
       if (!String(value.incentive_bearer_name ?? "").trim()) errors.incentive_bearer_name = "Incentive Bearer Name is required";
       if (!String(value.incentive_designation ?? "").trim()) errors.incentive_designation = "Designation is required";
-      const percentage = Number(value.customer_incentive_percentage);
-      if (!Number.isFinite(percentage) || percentage < 0.5 || percentage > 20 || Math.round(percentage * 2) !== percentage * 2) errors.customer_incentive_percentage = "Select a percentage from 0.5% to 20.0% in 0.5% steps";
+      value.customer_incentive_rates = Object.fromEntries(Object.keys(customerIncentiveCategories).map(key => {
+        const selectedRate = String(value[`customer_rate_${key}`] ?? "");
+        return [key, selectedRate === "" ? null : Number(selectedRate)];
+      }));
     }
-    if (isSuperadmin && String(value.have_to_give_incentive) !== "true") { value.incentive_bearer_name = ""; value.incentive_designation = ""; value.customer_incentive_percentage = ""; value.incentive_visible_to_managers = "false"; value.incentive_visible_to_salespersons = "false"; }
+    for (const key of Object.keys(customerIncentiveCategories)) delete value[`customer_rate_${key}`];
+    if (isSuperadmin && String(value.have_to_give_incentive) !== "true") { value.incentive_bearer_name = ""; value.incentive_designation = ""; value.incentive_visible_to_managers = "false"; value.incentive_visible_to_salespersons = "false"; }
     content.querySelectorAll<HTMLElement>("[data-error-for]").forEach((node) => { node.textContent = errors[node.dataset.errorFor ?? ""] ?? ""; });
     if (Object.keys(errors).length) return;
     const billingLine1 = String(value.address ?? "").trim();

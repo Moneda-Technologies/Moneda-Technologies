@@ -1,0 +1,96 @@
+.quote-allocation-tabs, .quote-allocation-tab-panel, .quote-details-tab-panel { grid-column: 1 / -1; min-width: 0; }
+.quote-details-tab-panel { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; gap: 14px; }
+.quote-details-tab-panel[hidden], .quote-allocation-tab-panel[hidden] { display: none; }
+.quote-allocation-tabs { display: flex; gap: .5rem; padding: 0 .75rem; background: var(--surface, #fff); border: 1px solid var(--border, #e2e2e2); border-radius: 10px; }
+.quote-allocation-tabs button { padding: .8rem .65rem; border-bottom: 2px solid transparent; font-weight: 600; }
+.quote-allocation-tabs button[aria-selected="true"] { border-color: var(--brand-red); color: var(--danger); }
+.quote-allocation-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); align-items: start; gap: 1rem; }
+.quote-allocation-grid > *, .quote-allocation-side > * { min-width: 0; }
+.quote-allocation-card { grid-template-columns: minmax(0, 1fr); padding: clamp(.9rem, 2vw, 1.5rem); min-width: 0; display: grid; align-content: start; gap: .75rem; }
+.quote-allocation-card h2 { font-size: 1.1rem; font-weight: 700; margin: 0; }
+.quote-allocation-card p { margin: 0; }
+.quote-allocation-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.quote-allocation-badge { display: inline-block; border-radius: 6px; padding: .2rem .55rem; background: var(--surface-secondary); font-size: .78rem; font-weight: 600; }
+.quote-allocation-badge[data-status="EDITABLE"] { background: #e6f4ec; color: #155b38; }
+.quote-allocation-badge[data-status="VOIDED"] { background: #fbeaea; color: #842020; }
+.quote-allocation-note, .quote-allocation-empty { padding: .65rem .8rem; border-radius: 8px; background: var(--surface-secondary); font-size: .88rem; }
+.quote-allocation-table { overflow: auto; border: 1px solid var(--border, #e2e2e2); border-radius: 8px; }
+.quote-allocation-table table { width: 100%; border-collapse: collapse; }
+.quote-allocation-history table { min-width: 575px; }
+.quote-allocation-table th, .quote-allocation-table td { text-align: left; padding: .7rem .65rem; vertical-align: top; border-bottom: 1px solid var(--border, #e2e2e2); overflow-wrap: anywhere; }
+.quote-allocation-table th { background: var(--surface-secondary); font-size: .8rem; }
+.quote-allocation-table tr:last-child td { border-bottom: 0; }
+.quote-configured-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; padding-top: .8rem; border-top: 1px solid var(--border, #e2e2e2); }
+.quote-configured-section h3 { margin: 0; font-size: .95rem; }
+.quote-configured-section .form-hint { margin: 0; }
+.quote-configured-table { min-width: 760px; }
+.quote-configured-table th:not(:first-child), .quote-configured-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.quote-configured-table thead th { overflow-wrap: normal; }
+.quote-configured-table tbody th { width: 31%; }
+.quote-configured-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.quote-order-rate { width: 5.6rem; max-width: 100%; padding: .35rem .45rem; border: 1px solid var(--border, #ddd); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.quote-employee-total td { background: #eaf2ff; font-weight: 700; }
+.quote-projection-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .85rem; background: #fff0f0; border-radius: 8px; }
+.quote-projection-summary > div { display: grid; gap: .2rem; }
+.quote-projection-summary small { display: block; font-size: .75rem; max-width: 28rem; }
+.quote-configured-status { color: var(--text-muted, #686864); font-size: .7rem; font-weight: 600; white-space: nowrap; }
+.quote-allocation-table small, .quote-allocation-progress small { display: block; margin-top: .2rem; }
+.quote-allocation-amount { min-width: 8rem; font-variant-numeric: tabular-nums; }
+.quote-rate-fields { display: grid; gap: .35rem; min-width: 8rem; }
+.quote-rate, .quote-allocation-add label { display: grid; gap: .2rem; font-size: .8rem; }
+.quote-rate-input { display: flex; align-items: center; gap: .35rem; }
+.quote-rate-input input, .quote-allocation-add input, .quote-allocation-add select { max-width: 100%; border: 1px solid var(--border, #ddd); border-radius: 6px; padding: .4rem .5rem; background: var(--surface, #fff); }
+.quote-rate-input input { width: 6rem; min-width: 0; }
+.quote-allocation-add, .quote-allocation-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
+.quote-allocation-actions { justify-content: flex-end; }
+.quote-allocation-add label { min-width: min(100%, 12rem); max-width: 100%; }
+.quote-allocation-side { display: grid; gap: 1rem; }
+.quote-allocation-summary { display: grid; gap: .5rem; margin: 0; }
+.quote-allocation-summary > div { display: flex; justify-content: space-between; gap: .65rem; }
+.quote-allocation-summary dd { font-weight: 700; text-align: right; overflow-wrap: anywhere; }
+.quote-allocation-progress, .quote-allocation-history ul { display: grid; gap: .65rem; list-style: none; padding: 0; margin: 0; }
+.quote-allocation-progress li { display: flex; align-items: start; gap: .6rem; }
+.quote-allocation-progress svg { width: 1rem; height: 1rem; flex: 0 0 1rem; margin-top: .17rem; }
+.quote-allocation-history { grid-column: 1 / -1; }
+@media (max-width: 1049px) { .quote-details-tab-panel, .quote-allocation-grid { grid-template-columns: minmax(0, 1fr); } }
+.quote-configured-table { table-layout: fixed; min-width: 650px; }
+.quote-configured-table thead th:first-child { width: 25%; }
+.quote-configured-table thead th:nth-child(2) { width: 17%; }
+.quote-configured-table tbody th { width: auto; text-transform: none; letter-spacing: normal; }
+.quote-configured-table th, .quote-configured-table td { padding: .38rem .55rem; vertical-align: middle; }
+.quote-configured-table tbody th { vertical-align: top; }
+.quote-configured-table thead th:nth-child(2),
+.quote-configured-table tbody td:nth-last-child(4) { text-align: left; white-space: nowrap; }
+.quote-configured-table [data-reset-order-user] { width: auto; min-height: 0; padding: .25rem .4rem; }
+.quote-order-rate-control { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
+.quote-order-rate-control input.quote-order-rate { width: 4.8rem; min-height: 0; height: auto; padding: .25rem .3rem; text-align: right; }
+
+.quote-allocation-footer {
+  align-items: center;
+  gap: .625rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--border);
+}
+.quote-allocation-footer > .button {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 44px;
+  padding: .5rem .85rem;
+  justify-content: center;
+}
+@media (max-width: 540px) {
+  .quote-allocation-footer { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .quote-allocation-footer > .button { width: 100%; }
+}
+
+.quote-allocation-main { display: grid; gap: 1rem; min-width: 0; }
+
+.customer-commission-recipient { display: flex; align-items: start; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.customer-commission-recipient small { display: block; margin-top: .2rem; }
+.customer-commission-table :is(th, td):not(:first-child),
+.customer-commission-table tfoot td { text-align: right; white-space: nowrap; }
+.customer-commission-table tfoot { background: var(--surface-secondary); }
+@media (max-width: 540px) {
+  .customer-commission-table :is(th, td) { padding: .45rem .3rem; }
+  .customer-commission-table thead th:last-child { white-space: normal; }
+}

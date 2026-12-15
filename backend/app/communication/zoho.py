@@ -5,13 +5,14 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+from html import escape
 import logging
 import re
 import secrets
 import threading
 import time
 from typing import Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urljoin
 
 from cryptography.fernet import Fernet, InvalidToken
 import requests
@@ -1040,10 +1041,22 @@ class ZohoMailApiProvider(EmailProvider):
             if reply_to:
                 payload["replyTo"] = reply_to
             if attachments:
-                payload["attachments"] = [
-                    self._upload_attachment(token, account_id, item, trace_id, diagnostic_id)
-                    for item in attachments
-                ]
+                uploaded = []
+                for item in attachments:
+                    attachment = self._upload_attachment(token, account_id, item, trace_id, diagnostic_id)
+                    inline_cid = item.get("inline_cid")
+                    if inline_cid:
+                        image_url = attachment.pop("_inline_url", None)
+                        if not image_url or not re.fullmatch(r"[A-Za-z0-9_-]+", str(inline_cid)):
+                            raise ZohoIntegrationError(
+                                "ZOHO_MAIL_API_ERROR", "Zoho inline image reference is unavailable",
+                                stage="attachment_upload", diagnostic_id=diagnostic_id,
+                            )
+                        payload["content"] = payload["content"].replace(
+                            f"cid:{inline_cid}", escape(image_url, quote=True),
+                        )
+                    uploaded.append(attachment)
+                payload["attachments"] = uploaded
             passed("api_request")
             try:
                 response = requests.post(
@@ -1100,7 +1113,7 @@ class ZohoMailApiProvider(EmailProvider):
         try:
             response = requests.post(
                 f"{self.oauth.mail_api_base_url()}/api/accounts/{account_id}/messages/attachments",
-                params={"fileName": filename, "isInline": "false"},
+                params={"fileName": filename, "isInline": "true" if item.get("inline_cid") else "false"},
                 headers={
                     "Accept": "application/json", "Content-Type": "application/octet-stream",
                     "Authorization": f"Zoho-oauthtoken {access_token}",
@@ -1128,4 +1141,12 @@ class ZohoMailApiProvider(EmailProvider):
                 "ZOHO_MAIL_API_ERROR", "Zoho attachment upload returned incomplete metadata",
                 stage="attachment_upload", diagnostic_id=diagnostic_id,
             )
+        if item.get("inline_cid"):
+            relative_url = str(data.get("url") or "")
+            if not relative_url.startswith("/zm/ImageSignature?"):
+                raise ZohoIntegrationError(
+                    "ZOHO_MAIL_API_ERROR", "Zoho inline image reference is unavailable",
+                    stage="attachment_upload", diagnostic_id=diagnostic_id,
+                )
+            attachment["_inline_url"] = urljoin(self.oauth.mail_api_base_url(), relative_url)
         return attachment

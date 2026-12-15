@@ -495,6 +495,38 @@ def test_provider_refreshes_once_caches_token_and_submits_safe_json(monkeypatch)
     assert any(check.get("source") == "cache" for check in second["checks"])
 
 
+def test_quotation_inline_image_uses_zoho_inline_upload_reference(monkeypatch):
+    oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
+    store = connected_store(oauth)
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        if url.endswith("/oauth/v2/token"):
+            return FakeResponse({"access_token": "synthetic-token", "expires_in": 3600})
+        if url.endswith("/attachments"):
+            name = kwargs["params"]["fileName"]
+            data = {"storeName": "synthetic-store", "attachmentName": name, "attachmentPath": f"/compose/{name}"}
+            if kwargs["params"]["isInline"] == "true":
+                data["url"] = "/zm/ImageSignature?fileName=quotation-signature.png&accountId=123&storeName=synthetic-store&frm=c"
+            return FakeResponse({"status": {"code": 200}, "data": data})
+        return FakeResponse({"status": {"code": 200}, "data": {"messageId": "synthetic-message"}})
+
+    monkeypatch.setattr("app.communication.zoho.requests.post", fake_post)
+    provider = ZohoMailApiProvider(zoho_config(), store, oauth=oauth)
+    provider.send(to=["customer@example.com"], subject="Synthetic quotation",
+                  html="<p>Quotation</p><img src='cid:moneda-quotation-signature'>",
+                  attachments=[{"filename": "quote.pdf", "content": b"%PDF-synthetic"},
+                               {"filename": "quotation-signature.png", "content": b"synthetic-image", "inline_cid": "moneda-quotation-signature"}])
+    uploads = [request for url, request in calls if url.endswith("/attachments")]
+    sent = [request["json"] for url, request in calls if url.endswith("/messages")][0]
+    assert [request["params"]["isInline"] for request in uploads] == ["false", "true"]
+    assert len(sent["attachments"]) == 2
+    assert all("_inline_url" not in item for item in sent["attachments"])
+    assert "https://mail.zoho.in/zm/ImageSignature?" in sent["content"]
+    assert "cid:moneda-quotation-signature" not in sent["content"]
+
+
 def test_not_connected_and_sender_mismatch_have_specific_error_codes(monkeypatch):
     oauth = ZohoMailOAuth(zoho_config(), MemoryStore())
     provider = ZohoMailApiProvider(zoho_config(), oauth.store, oauth=oauth)

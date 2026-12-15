@@ -391,6 +391,10 @@ export async function pricingAdminPage(): Promise<HTMLElement> {
 }
 
 
+function thicknessLabel(row: PricingResource): string {
+  return row.thickness_mm === undefined ? "" : ` · ${row.thickness_mm.toFixed(2)} mm`;
+}
+
 function pricingTableRow(row: PricingResource, canEdit: boolean): string {
   const maps = [row.pricing.variant_prices, row.pricing.dimension_prices, row.pricing.package_prices].filter(Boolean) as Record<string, number | null>[];
   const configuredValues = maps.flatMap((value) => Object.values(value)).filter((value): value is number => value !== null);
@@ -398,7 +402,7 @@ function pricingTableRow(row: PricingResource, canEdit: boolean): string {
     ? `€${row.pricing.price_eur.toFixed(2)}`
     : configuredValues.length ? `${configuredValues.length} variant${configuredValues.length === 1 ? "" : "s"}` : "Not set";
   const updatedAt = row.price_updated_at ? new Date(row.price_updated_at).toLocaleDateString() : "—";
-  return `<tr><td><div class="table-product"><span><i data-lucide="${row.entity_type === "bar" ? "minus" : "package"}"></i></span><p><strong>${escapeHtml(row.name)}</strong><small>Art. ${escapeHtml(row.article_no || row.sku || "—")}</small></p></div></td><td><strong>${escapeHtml(row.family_name)}</strong><small>${escapeHtml(row.category_name)}</small></td><td>${escapeHtml(row.pricing.pricing_type || "—")}<small>per ${escapeHtml(row.pricing.unit || "unit")}</small></td><td><strong>${price}</strong><small>EUR / ${escapeHtml(row.pricing.unit || "unit")}</small></td><td>${statusBadge(row.pricing_status.replace("_", " "))}</td><td>${escapeHtml(updatedAt)}</td><td>${escapeHtml(row.price_updated_by || "Seed data")}</td><td><div class="table-actions">${canEdit ? `<button class="button button-small button-dark" data-edit-price="${escapeHtml(row.id)}"><i data-lucide="pencil"></i>Edit</button>` : ""}<button class="button button-small button-quiet" data-price-history="${escapeHtml(row.id)}"><i data-lucide="history"></i>History</button></div></td></tr>`;
+  return `<tr><td><div class="table-product"><span><i data-lucide="${row.entity_type === "bar" ? "minus" : "package"}"></i></span><p><strong>${escapeHtml(row.name)}</strong><small>Art. ${escapeHtml(row.article_no || row.sku || "—")}${thicknessLabel(row)}</small></p></div></td><td><strong>${escapeHtml(row.family_name)}</strong><small>${escapeHtml(row.category_name)}</small></td><td>${escapeHtml(row.pricing.pricing_type || "—")}<small>per ${escapeHtml(row.pricing.unit || "unit")}</small></td><td><strong>${price}</strong><small>EUR / ${escapeHtml(row.pricing.unit || "unit")}</small></td><td>${statusBadge(row.pricing_status.replace("_", " "))}</td><td>${escapeHtml(updatedAt)}</td><td>${escapeHtml(row.price_updated_by || "Seed data")}</td><td><div class="table-actions">${canEdit ? `<button class="button button-small button-dark" data-edit-price="${escapeHtml(row.id)}"><i data-lucide="pencil"></i>Edit</button>` : ""}<button class="button button-small button-quiet" data-price-history="${escapeHtml(row.id)}"><i data-lucide="history"></i>History</button></div></td></tr>`;
 }
 
 
@@ -409,14 +413,14 @@ function priceChoices(row: PricingResource): Array<{ map: string; key: string; l
     ["package_prices", "Package", row.pricing.package_prices],
   ];
   const choices = groups.flatMap(([map, label, values]) => Object.entries(values ?? {}).map(([key, value]) => ({ map, key, label: `${label}: ${key}`, value })));
-  return choices.length ? choices : [{ map: "", key: "", label: "Base price", value: row.pricing.price_eur }];
+  return choices.length ? choices : [{ map: "", key: "", label: row.thickness_mm === undefined ? "Base price" : `Art. ${row.article_no}${thicknessLabel(row)}`, value: row.pricing.price_eur }];
 }
 
 
 async function openPriceEditor(row: PricingResource, reload: () => Promise<void>): Promise<void> {
   const choices = priceChoices(row);
   const content = document.createElement("div");
-  content.innerHTML = `<div class="price-editor-summary"><span><i data-lucide="package"></i></span><div><strong>${escapeHtml(row.name)}</strong><p>Art. ${escapeHtml(row.article_no || row.sku || "—")} · ${escapeHtml(row.family_name)} · EUR/${escapeHtml(row.pricing.unit)}</p></div></div><div class="price-editor-preview" data-live-preview><span class="eyebrow">Reference equivalents</span><strong>Loading current FX…</strong><small>USD and INR are read-only conversions from the EUR master.</small></div><form class="stack-form price-editor-form">${choices.length > 1 ? `<label>Price variant<select name="choice">${choices.map((choice, index) => `<option value="${index}">${escapeHtml(choice.label)}</option>`).join("")}</select></label>` : `<div class="field-readonly"><span>Price scope</span><strong>${escapeHtml(choices[0].label)}</strong></div>`}<label>New EUR master price<input name="price_eur" type="number" min="0" step="0.01" value="${choices[0].value ?? ""}" placeholder="Leave empty for unavailable"></label><label>Pricing status<select name="pricing_status">${["configured", "pending", "on_request", "inactive"].map((status) => `<option value="${status}" ${row.pricing_status === status ? "selected" : ""}>${status.replace("_", " ")}</option>`).join("")}</select></label><label>Reason for price change <span class="optional">optional</span><textarea name="reason" rows="3" maxlength="500" placeholder="Why is this EUR master price changing?"></textarea></label><div class="notice compact"><i data-lucide="shield-check"></i><div><strong>EUR master only</strong><p>USD and INR use the latest ECB reference conversion. Existing quotations remain unchanged.</p></div></div><div class="modal-actions"><button class="button button-quiet" type="button" data-cancel>Cancel</button><button class="button button-primary" type="submit"><i data-lucide="save"></i>Save Price</button></div></form>`;
+  content.innerHTML = `<div class="price-editor-summary"><span><i data-lucide="package"></i></span><div><strong>${escapeHtml(row.name)}</strong><p>Art. ${escapeHtml(row.article_no || row.sku || "—")}${thicknessLabel(row)} · ${escapeHtml(row.family_name)} · EUR/${escapeHtml(row.pricing.unit)}</p></div></div><div class="price-editor-preview" data-live-preview><span class="eyebrow">Reference equivalents</span><strong>Loading current FX…</strong><small>USD and INR are read-only conversions from the EUR master.</small></div><form class="stack-form price-editor-form">${choices.length > 1 ? `<label>Price variant<select name="choice">${choices.map((choice, index) => `<option value="${index}">${escapeHtml(choice.label)}</option>`).join("")}</select></label>` : `<div class="field-readonly"><span>Price scope</span><strong>${escapeHtml(choices[0].label)}</strong></div>`}<label>New EUR master price<input name="price_eur" type="number" min="0" step="0.01" value="${choices[0].value ?? ""}" placeholder="Leave empty for unavailable"></label><label>Pricing status<select name="pricing_status">${["configured", "pending", "on_request", "inactive"].map((status) => `<option value="${status}" ${row.pricing_status === status ? "selected" : ""}>${status.replace("_", " ")}</option>`).join("")}</select></label><label>Reason for price change <span class="optional">optional</span><textarea name="reason" rows="3" maxlength="500" placeholder="Why is this EUR master price changing?"></textarea></label><div class="notice compact"><i data-lucide="shield-check"></i><div><strong>EUR master only</strong><p>USD and INR use the latest ECB reference conversion. Existing quotations remain unchanged.</p></div></div><div class="modal-actions"><button class="button button-quiet" type="button" data-cancel>Cancel</button><button class="button button-primary" type="submit"><i data-lucide="save"></i>Save Price</button></div></form>`;
   const dialog = openModal("Edit EUR Master Price", content, "normal");
   const form = content.querySelector<HTMLFormElement>("form")!;
   const priceInput = form.elements.namedItem("price_eur") as HTMLInputElement;
@@ -430,8 +434,7 @@ async function openPriceEditor(row: PricingResource, reload: () => Promise<void>
   (form.elements.namedItem("reason") as HTMLTextAreaElement | null)?.addEventListener("input", updateDirtyState);
   updateDirtyState();
   const preview = content.querySelector<HTMLElement>("[data-live-preview]");
-  try {
-    const rates = await rateApi.get();
+  void rateApi.get().then((rates) => {
     const renderPreview = () => {
       const price = Number(priceInput.value);
       if (!preview) return;
@@ -440,7 +443,7 @@ async function openPriceEditor(row: PricingResource, reload: () => Promise<void>
     };
     priceInput.addEventListener("input", renderPreview);
     renderPreview();
-  } catch { if (preview) preview.innerHTML = `<span class="eyebrow">Reference equivalents</span><strong>FX rates unavailable</strong><small>EUR master editing remains available.</small>`; }
+  }).catch(() => { if (preview) preview.innerHTML = `<span class="eyebrow">Reference equivalents</span><strong>FX rates unavailable</strong><small>EUR master editing remains available.</small>`; });
   choiceSelect?.addEventListener("change", () => { priceInput.value = choices[Number(choiceSelect.value)].value?.toString() ?? ""; updateDirtyState(); });
   content.querySelector("[data-cancel]")?.addEventListener("click", () => dialog.close());
   form.addEventListener("submit", async (event) => {
@@ -469,7 +472,7 @@ async function openPriceEditor(row: PricingResource, reload: () => Promise<void>
 
 async function openPriceHistory(row: PricingResource): Promise<void> {
   const content = document.createElement("div"); content.innerHTML = skeleton(4);
-  openModal(`Price history · ${row.name}`, content, "wide");
+  openModal(`Price history · ${row.name}${row.thickness_mm === undefined ? "" : ` / Art. ${row.article_no}${thicknessLabel(row)}`}`, content, "wide");
   try {
     const result = await adminApi.priceHistory(row.id);
     content.innerHTML = result.items.length ? `<div class="data-table price-history-table"><table><thead><tr><th>Effective date</th><th>Scope</th><th>Previous</th><th>New EUR</th><th>Changed by</th><th>Reason</th></tr></thead><tbody>${result.items.map(priceHistoryRow).join("")}</tbody></table></div>` : emptyState("history", "No price changes yet", "This record still uses its controlled seed value.");

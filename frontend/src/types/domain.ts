@@ -159,6 +159,7 @@ export interface Product {
 }
 
 export interface PricingResource {
+  thickness_mm?: number;
   id: string;
   entity_type: "product" | "bar";
   name: string;
@@ -220,6 +221,7 @@ export interface Customer {
   incentive_bearer_name?: string | null;
   incentive_designation?: string | null;
   customer_incentive_percentage?: number | null;
+  customer_incentive_rates?: Record<string, number | null>;
   incentive_visible_to_managers?: boolean;
   incentive_visible_to_salespersons?: boolean;
   contact_name?: string;

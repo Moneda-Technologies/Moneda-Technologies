@@ -70,15 +70,17 @@
         "pricing_type": "per_sqm",
         "unit": "sqm",
         "price_eur": null,
-        "variant_prices_eur": {},
-        "status": "pending"
+        "variant_prices_eur": {"1.7": 70, "1.96": 70},
+        "manage_by_thickness": true,
+        "status": "configured"
       },
       "mtech_web_x_press_g8": {
         "pricing_type": "per_sqm",
         "unit": "sqm",
         "price_eur": null,
-        "variant_prices_eur": {},
-        "status": "pending"
+        "variant_prices_eur": {"1.93": 79, "1.96": 79},
+        "manage_by_thickness": true,
+        "status": "configured"
       },
       "mtech_kleber_bf": {
         "pricing_type": "per_sqm",

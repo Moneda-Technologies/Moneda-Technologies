@@ -335,7 +335,7 @@ def _order_recipients(order: dict) -> list[str]:
     return list(dict.fromkeys(values))
 
 
-def _order_to_recipients(order: dict) -> list[str]:
+def _order_client_recipients(order: dict) -> list[str]:
     explicit = _normalise_recipients(order.get("to"))
     if not explicit:
         explicit = _normalise_recipients([
@@ -343,6 +343,11 @@ def _order_to_recipients(order: dict) -> list[str]:
             for snapshot_name in ("customer_snapshot", "customer_company_snapshot", "company_snapshot")
         ])
     explicit.extend(_normalise_recipients(order.get("additional_recipients")))
+    return explicit
+
+
+def _order_to_recipients(order: dict) -> list[str]:
+    explicit = _order_client_recipients(order)
     # The assigned Sales Person / Manager is always a direct recipient of the
     # OC, alongside the customer.  CC/BCC remain independently configurable.
     explicit.extend(_normalise_recipients((order.get("salesperson_snapshot") or {}).get("email")))
@@ -587,6 +592,24 @@ def _order_scope_query(user: dict, customer_id: str | None = None) -> dict:
     return ({**not_deleted, "$or": [{"customer_id": {"$in": customer_ids}}, {"customer_company_id": {"$in": customer_ids}}, {"company_id": {"$in": customer_ids}}]} if customer_ids else {"_id": "__no_customer_access__"})
 
 
+def _managed_incentive_summary(store, row, incentive):
+    """Keep the stored OC immutable while returning scoped current amounts."""
+    if not incentive or incentive.get("quote_allocation_revision") is None:
+        return
+    actor = current_user() or {}
+    can_manage = actor.get("role_id") == "superadmin" or (
+        actor.get("role_id") == "admin" and "incentives.manage" in actor.get("permissions", []))
+    if not can_manage:
+        for key in ("incentive_id", "incentive_status", "incentive_amount"):
+            row.pop(key, None)
+        return
+    from app.finance.service import read_incentive_totals
+    effective = read_incentive_totals(store, incentive["_id"])
+    if effective:
+        row.update(incentive_id=effective["_id"], incentive_status=effective["status"],
+                   incentive_amount=effective["gross_incentive_amount"])
+
+
 def _enrich_order_rows(store, rows: list[dict]) -> list[dict]:
     """Attach payment/incentive summaries without exposing payment proof data."""
     enriched = []
@@ -611,6 +634,7 @@ def _enrich_order_rows(store, rows: list[dict]) -> list[dict]:
             row["incentive_id"] = incentive.get("_id")
             row["incentive_status"] = incentive.get("status", "PENDING PAYMENT")
             row["incentive_amount"] = incentive.get("gross_incentive_amount", row.get("incentive_amount", 0))
+        _managed_incentive_summary(store, row, incentive)
         enriched.append(row)
     return enriched
 
@@ -694,6 +718,18 @@ def _send_order_email(order: dict, message_type: str, attachment: bytes | None =
 
 
 def _deliver_order_email(order: dict, message_type: str, attachment: bytes | None = None, *, recovery_id=None, actor_id=None) -> dict:
+    store = current_app.extensions["store"]
+    from app.finance.quote_allocation import STATES, maybe_lock
+    managed = (store.find_one(STATES, {"_id": order.get("quotation_id"), "final_oc_id": order["_id"]})
+               if message_type == "order_confirmation" and order.get("source_order_id") else None)
+    if managed and managed.get("voided_at"):
+        from app.finance.effects import TerminalEffectError
+        raise TerminalEffectError("Cancelled Order Confirmation cannot be sent")
+    if recovery_id and managed:
+        accepted = store.find_one("email_logs", {"_id": recovery_id, "order_id": order["_id"],
+                                                 "message_type": message_type, "status": "sent"})
+        if accepted:
+            return {"id": accepted.get("provider_id"), "diagnostic_id": accepted.get("diagnostic_id")}
     recipients = _order_to_recipients(order)
     if not recipients:
         raise ValueError("CUSTOMER_EMAIL_REQUIRED")
@@ -723,14 +759,34 @@ def _deliver_order_email(order: dict, message_type: str, attachment: bytes | Non
         cc=cc, bcc=bcc,
         request_id=f"{message_type}-{order.get('_id')}",
     )
-    current_app.extensions["store"].upsert_one("email_logs", {"_id": recovery_id or str(uuid4())}, {
+    log_id = recovery_id or str(uuid4())
+    log = {
         "order_id": order.get("_id"), "recipient": recipients, "subject": subject,
         "message_type": message_type, "sent_by": actor_id if recovery_id else (current_user() or {}).get("_id"),
         "status": "sent", "provider_id": result.get("id"), "cc": result.get("cc", []), "bcc": result.get("bcc", []),
         "diagnostic_id": result.get("diagnostic_id"), "stage": result.get("stage", "message_submission"),
         "attachments": [str(order.get("oc_pdf_filename"))] if attachment is not None else [],
         "channel": "email", "created_at": utcnow(),
-    })
+    }
+    from app.finance.publication import atomic, lock_source
+
+    def record_send(tx):
+        source_id = order.get("source_order_id")
+        state = tx.find_one(STATES, {"_id": order.get("quotation_id")}) if source_id else None
+        if message_type == "order_confirmation" and state and state.get("final_oc_id") == order["_id"]:
+            source = lock_source(tx, source_id)
+            staff = {address.casefold() for address in _normalise_recipients((order.get("salesperson_snapshot") or {}).get("email"))}
+            client_send = bool({address.casefold() for address in _order_client_recipients(order)} - staff)
+            accepted = tx.upsert_one("email_logs", {"_id": log_id}, {**log, "client_send": client_send})
+            if client_send:
+                maybe_lock(tx, source, actor={"_id": log["sent_by"]}, send=accepted)
+        else:
+            tx.upsert_one("email_logs", {"_id": log_id}, log)
+
+    if managed:
+        atomic(store, record_send)
+    else:
+        store.upsert_one("email_logs", {"_id": log_id}, log)
     return result
 
 
@@ -841,6 +897,8 @@ def get_order(order_id: str):
     })
     if _is_final_confirmation_record(order):
         order.update(_confirmation_origin(store, order))
+        if order.get("incentive_id"):
+            _managed_incentive_summary(store, order, store.find_one("incentives", {"_id": order["incentive_id"]}))
     elif order.get("quotation_snapshot"):
         source_lines = _working_order_lines({"lines": (order.get("quotation_snapshot") or {}).get("lines") or []})
         current_lines = _working_order_lines(order)
@@ -911,6 +969,8 @@ def delete_order(order_id: str):
         )
     linked_incentives = linked_records_for_order(store, "incentives", order_id)
     from app.finance.settlements import require_reversed
+    from app.finance.quote_allocation import void
+    managed_void = void(store, order, current_user() or {})
     require_reversed(store, linked_incentives, order_id=order_id)
     paid_incentives = [row for row in linked_incentives if str(row.get("status") or "").upper() == "PAID" or money(row.get("paid_amount")) > 0 or has_payout_link(row)]
     linked_allocations = linked_records_for_order(store, "incentive_allocations", order_id)
@@ -942,7 +1002,8 @@ def delete_order(order_id: str):
         linked_counts[collection] = store.list(collection, query, limit=100_000)[1]
     now = utcnow()
     actor_id = (current_user() or {}).get("_id")
-    incentive_result = cancel_unpaid_incentives_for_order(store, order_id, actor_id=actor_id, reason=reason)
+    incentive_result = ({"voided": True} if managed_void else
+                        cancel_unpaid_incentives_for_order(store, order_id, actor_id=actor_id, reason=reason))
     source_quotation_id = str(order.get("quotation_id") or order.get("source_quotation_id") or "") or None
     unset_deleted_relationship = []
     if not is_final_confirmation:
@@ -1173,6 +1234,8 @@ def convert_quotation(quotation_id: str):
     issuer["name"] = "Moneda Technologies"
     issuer["email"] = issuer.get("email") or "business@monedatechnologies.com"
     working_lines = _working_order_lines({"lines": quotation.get("lines") or []})
+    from app.finance.quote_allocation import RATE_STATES
+    quote_rate_state = store.find_one(RATE_STATES, {"_id": quotation_id}) or {}
     initial_state = "AWAITING_PAYMENT" if payment_terms == "Advance" else "WORKING"
     initial_label = "Awaiting Payment" if payment_terms == "Advance" else "Working"
     order_document = {
@@ -1180,6 +1243,8 @@ def convert_quotation(quotation_id: str):
         "source_quotation_id": quotation_id,
         "source_quotation_number": quotation.get("quotation_number"),
         "source_quotation_version": int(quotation.get("version") or 1),
+        "quote_incentive_rate_revision": quote_rate_state.get("revision", 0),
+        "quote_incentive_rate_overrides": deepcopy(quote_rate_state.get("overrides") or {}),
         "version": 1,
         "quotation_number": quotation.get("quotation_number"),
         "lead_id": lead.get("_id") if lead else None,
@@ -1193,7 +1258,8 @@ def convert_quotation(quotation_id: str):
         "manager_at_creation": manager_snapshot(store, user),
         "client_type_at_creation": quotation.get("client_type_at_creation") or customer_client_type(quotation.get("customer_snapshot") or {}),
         "account_type_at_creation": quotation.get("account_type_at_creation") or ("DEALER" if quotation.get("client_type_at_creation") == "DEALER" else "DISTRIBUTOR"),
-        "quotation_snapshot": deepcopy(quotation), "products_snapshot": deepcopy(working_lines), "lines": deepcopy(working_lines),
+        "quotation_snapshot": deepcopy({key: value for key, value in quotation.items() if key != "incentive_revision_guard"}),
+        "products_snapshot": deepcopy(working_lines), "lines": deepcopy(working_lines),
         "master_currency": quotation.get("master_currency", "EUR"), "currency": quotation["currency"],
         "exchange_rate": quotation.get("exchange_rate"), "exchange_rate_meta": quotation.get("exchange_rate_meta"),
         "billing_address_snapshot": quotation.get("billing_address_snapshot"),
@@ -1259,8 +1325,15 @@ def convert_quotation(quotation_id: str):
             persisted = store.find_one("orders", {"_id": order.get("_id"), "quotation_id": quotation_id})
             if not persisted:
                 raise RuntimeError("Working Order persistence verification failed")
+            from app.finance.service import freeze_customer_incentive
+            try:
+                freeze_customer_incentive(store, persisted)
+            except Exception:
+                store.delete_one("orders", {"_id": persisted["_id"]})
+                raise
             quotation_link = _link_quotation_to_working_order(store, quotation, persisted)
             if not quotation_link:
+                store.delete_one("order_customer_incentive_configs", {"_id": persisted["_id"]})
                 store.delete_one("orders", {"_id": persisted.get("_id")})
                 return failure(
                     "The Working Order was not linked to the quotation; the partial Order was rolled back.",
@@ -1385,11 +1458,57 @@ def update_order(order_id: str):
     # request observes the first accepted revision and can be treated as a
     # no-op instead of archiving the same edit twice.
     with _ORDER_REVISION_LOCK:
+        payload = request.get_json(silent=True) or {}
+        if isinstance(payload, dict) and str(payload.get("status", "")).strip().upper() == "CANCELLED" and "items" not in payload:
+            response = _cancel_working_order(order_id=order_id)
+            if isinstance(response, tuple) and response[1] == 200:
+                item = (response[0].get_json() or {}).get("data") or {}
+                if item.get("version"):
+                    store = current_app.extensions["store"]
+                    version = store.find_one("order_versions", {"_id": f"{order_id}-v{item['version']:02d}"})
+                    if version:
+                        _archive_order_version(store, item, version)
+            return response
         return _update_order(order_id)
 
 
+@atomic_request
+def _cancel_working_order(order_id: str):
+    store = current_store(current_app.extensions["store"])
+    order = _find_order_record(store, order_id)
+    if order and _is_order_locked(order):
+        from app.finance.quote_allocation import STATES, void
+        from app.finance.receipt_policy import terminal_order
+        state = store.find_one(STATES, {"_id": order.get("quotation_id")}) or {}
+        source_id = order.get("source_order_id") or order["_id"]
+        if not state.get("incentive_id") or state.get("source_order_id") != source_id:
+            return _update_order(order_id)
+        actor = current_user() or {}
+        if actor.get("role_id") != "superadmin" or not _can_access_order_record(order):
+            return failure("Only a Superadmin can cancel a finalized Order", status=403)
+        source = store.find_one("orders", {"_id": source_id})
+        final = store.find_one("order_confirmations", {"_id": state.get("final_oc_id")})
+        if not source or not final or source.get("final_oc_id") != final["_id"] or final.get("source_order_id") != source_id:
+            return failure("Order Confirmation references require review", status=409)
+        if state.get("voided_at") and all(row.get("status") == "Cancelled" for row in (source, final)):
+            return success({"_id": order_id, "status": "Cancelled"}, "Order already cancelled")
+        if terminal_order(source) or terminal_order(final):
+            return failure("Order has already reached a terminal state", status=409)
+        if store.count("credit_notes", {"order_id": {"$in": [source_id, final["_id"]]}, "status": {"$ne": "VOID"}}):
+            return failure("An active credit note requires review before cancellation", status=409)
+        void(store, order, actor)
+        at = utcnow()
+        for collection, row in (("orders", source), ("order_confirmations", final)):
+            store.update_one(collection, {"_id": row["_id"]}, {"status": "Cancelled", "order_status": "CANCELLED",
+                "lifecycle_state": "CANCELLED", "cancelled_at": at, "cancelled_by": actor["_id"],
+                "history": [*(row.get("history") or []), {"status": "Cancelled", "at": at, "by": actor["_id"]}]})
+        audit("order.cancelled", "order", source_id, {"order_confirmation_id": final["_id"], "reason": "Order Cancelled"})
+        return success({"_id": order_id, "status": "Cancelled"}, "Order cancelled")
+    return _update_order(order_id)
+
+
 def _update_order(order_id: str):
-    store = current_app.extensions["store"]
+    store = current_store(current_app.extensions["store"])
     order = store.find_one("orders", {"_id": order_id})
     if not order:
         return failure("Order not found", status=404)
@@ -1464,7 +1583,13 @@ def _update_order(order_id: str):
     if "status" in changes:
         history.append({"status": changes["status"], "at": utcnow(), "by": (current_user() or {}).get("_id")})
         changes["history"] = history
+    cancelled = changes.get("lifecycle_state") == "CANCELLED"
+    if cancelled:
+        from app.finance.quote_allocation import void
+        void(store, order, current_user() or {})
     updated = _write_working_order(store, order, changes)
+    if cancelled and not updated:
+        return failure("Order changed during cancellation", status=409)
     # Payment rollup remains authoritative after an order amount or line edit.
     if updated:
         from app.finance.service import sync_order_payment_state
@@ -1473,7 +1598,8 @@ def _update_order(order_id: str):
             store, updated, actor=current_user() or {}, reason="Working order revised",
             previous_version_id=f"{order_id}-v{previous_version:02d}",
         )
-        _archive_order_version(store, updated, version)
+        if not cancelled:
+            _archive_order_version(store, updated, version)
     audit("order.update", "order", order_id, {"fields": sorted(changes)})
     return success(updated, "Order updated")
 

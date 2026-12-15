@@ -232,7 +232,23 @@ function mpackFields(product: Product, initial: Config): string {
   const initialRows = rows.filter((row) => row.manufacturer === initialManufacturer && row.machine_model === initialModel);
   const sizeValue = initial.width_mm && initial.length_mm ? `${initial.width_mm}x${initial.length_mm}` : "";
   const initialSize = initialRows.find((row) => `${row.width_mm}x${row.length_mm}` === sizeValue);
-  return `<div class="form-grid configuration-fields-row mpack-dependent-fields"><label>Machine Manufacturer<select name="manufacturer" required><option value="">Select manufacturer</option>${manufacturers.map((manufacturer) => `<option value="${escapeHtml(manufacturer)}" ${selected(initialManufacturer, manufacturer)}>${escapeHtml(manufacturer)}</option>`).join("")}</select></label><label>Machine Model<select name="machine_model" required ${initialManufacturer ? "" : "disabled"}><option value="">Select model</option>${[...new Set(rows.filter((row) => row.manufacturer === initialManufacturer).map((row) => row.machine_model))].map((model) => `<option value="${escapeHtml(model)}" ${selected(initialModel, model)}>${escapeHtml(model)}</option>`).join("")}</select></label></div><div class="form-grid configuration-fields-row mpack-dependent-fields"><label>Size<select name="machine_size" required ${initialModel ? "" : "disabled"}><option value="">Select size</option>${initialRows.map((row) => `<option value="${row.width_mm}x${row.length_mm}" data-width-mm="${row.width_mm}" data-length-mm="${row.length_mm}" ${selected(sizeValue, `${row.width_mm}x${row.length_mm}`)}>${row.width_mm} mm Across (W) × ${row.length_mm} mm Around (L)</option>`).join("")}</select></label><label>Thickness<select name="thickness_mm" required ${initialSize ? "" : "disabled"}><option value="">Select thickness</option>${(initialSize?.prices ?? []).map((price) => `<option value="${price.thickness_mm}" ${selected(initial.thickness_mm, price.thickness_mm)}>${price.thickness_mm.toFixed(3)} mm (${price.thickness_micron} µ)</option>`).join("")}</select></label></div>`;
+  return `<div class="form-grid configuration-fields-row mpack-dependent-fields"><label>Machine Manufacturer<select name="manufacturer" required><option value="">Select manufacturer</option>${manufacturers.map((manufacturer) => `<option value="${escapeHtml(manufacturer)}" ${selected(initialManufacturer, manufacturer)}>${escapeHtml(manufacturer)}</option>`).join("")}</select></label><label>Machine Model<select name="machine_model" required ${initialManufacturer ? "" : "disabled"}><option value="">Select model</option>${[...new Set(rows.filter((row) => row.manufacturer === initialManufacturer).map((row) => row.machine_model))].map((model) => `<option value="${escapeHtml(model)}" ${selected(initialModel, model)}>${escapeHtml(model)}</option>`).join("")}</select></label></div><div class="form-grid configuration-fields-row mpack-dependent-fields"><label>Size<select name="machine_size" required ${initialModel ? "" : "disabled"}><option value="">Select size</option>${initialRows.map((row) => `<option value="${row.width_mm}x${row.length_mm}" data-width-mm="${row.width_mm}" data-length-mm="${row.length_mm}" ${selected(sizeValue, `${row.width_mm}x${row.length_mm}`)}>${row.width_mm} mm Across (W) × ${row.length_mm} mm Around (L)</option>`).join("")}</select></label><label>Thickness<select name="thickness_mm" required ${initialSize ? "" : "disabled"}><option value="">Select thickness</option>${(initialSize?.prices ?? []).map((price) => `<option value="${price.thickness_mm}" ${selected(initial.thickness_mm, price.thickness_mm)}>${price.thickness_mm.toFixed(3)} mm (${price.thickness_micron} µ)</option>`).join("")}</select></label></div>${mpackDimensionGuides()}`;
+}
+
+function mpackDimensionGuides(): string {
+  return `<div class="mpack-dimension-guides" aria-label="Mtech Mpack size measurements">
+    <p class="mpack-dimension-guides__heading">Measurement directions for the selected Size</p>
+    <div class="mpack-dimension-guides__items">
+    <figure class="mpack-dimension-guide">
+      <figcaption>Across / Width (W)</figcaption>
+      ${blanketDimensionVisual("across")}
+    </figure>
+    <figure class="mpack-dimension-guide">
+      <figcaption>Around / Length (L)</figcaption>
+      ${blanketDimensionVisual("around")}
+    </figure>
+    </div>
+  </div>`;
 }
 
 function chemicalFields(product: Product, initial: Config): string {

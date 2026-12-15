@@ -17,8 +17,10 @@ from app.finance.calculation import CalculationError, decimal_value, rounded, su
 from app.finance.publication import PublicationError, atomic, audit_event, lock_source, validate_allocations
 from app.finance.ledger import COLLECTION, _all, expected_entries, _differences
 from app.repositories.store import utcnow
+from app.finance.quote_allocation import ADDITION, ADJUSTMENT, STATES, financial_history
 
-MOVEMENT_TYPES = {"RESERVATION", "RESERVATION_RELEASE", "SETTLEMENT_DEBIT", "ACCRUAL_REVERSAL", "RECOVERY_OBLIGATION"}
+ACCRUAL_TYPES = {"ACCRUAL", ADDITION}
+MOVEMENT_TYPES = {"RESERVATION", "RESERVATION_RELEASE", "SETTLEMENT_DEBIT", "ACCRUAL_REVERSAL", "RECOVERY_OBLIGATION", ADJUSTMENT}
 ZERO = Decimal(0)
 
 
@@ -137,7 +139,7 @@ def _date(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def _eligibility(store, entry):
+def _eligibility(store, entry, addition=None):
     parent = store.find_one("incentives", {"_id": entry.get("source_incentive_id")})
     reasons, evidence = [], {}
     if not parent or parent.get("commission_ledger_version") != 1:
@@ -145,8 +147,8 @@ def _eligibility(store, entry):
     allocations = []
     try:
         allocations = validate_allocations(store, parent)
-        expected = next(row for row in expected_entries(parent) if row["_id"] == entry["_id"])
-        if _differences(entry, expected):
+        expected = addition if entry.get("entry_type") == ADDITION else next(row for row in expected_entries(parent) if row["_id"] == entry["_id"])
+        if not expected or (any(entry.get(k) != v for k, v in expected.items()) if addition else _differences(entry, expected)):
             raise ValueError("Snapshot mismatch")
     except (PublicationError, StopIteration, ValueError):
         reasons.append("UNVERIFIED_ACCRUAL")
@@ -161,8 +163,14 @@ def _eligibility(store, entry):
         if entry["source_product_line_id"] not in line_ids:
             reasons.append("INVALID_SOURCE_REFERENCE")
     for row in (parent, source, final):
-        if row and (str(row.get("status", "")).upper() in {"CANCELLED", "DELETED"} or row.get("deleted_at") or row.get("is_deleted")):
+        if row and (str(row.get("status", "")).upper() in {"CANCELLED", "DELETED", "VOIDED"} or row.get("deleted_at") or row.get("is_deleted")):
             reasons.append("CANCELLED_SOURCE")
+    if parent.get("quote_allocation_revision") is not None:
+        quote_state = store.find_one(STATES, {"_id": parent.get("quotation_id")}) or {}
+        if not quote_state.get("locked_at"):
+            reasons.append("QUOTE_ALLOCATION_UNLOCKED")
+        if quote_state.get("voided_at"):
+            reasons.extend(["CANCELLED_SOURCE", "QUOTE_ALLOCATION_VOIDED"])
     try:
         if any(str(row.get("status", "")).upper() == "PAID"
                 or any(decimal_value(row.get(k, 0), k) != 0 for k in ("paid_amount", "credit_note_deduction"))
@@ -214,9 +222,27 @@ def _eligibility(store, entry):
 def project(store):
     """Read-only projection within the caller's snapshot. No balance cache or repair."""
     rows = list(_all(store, COLLECTION))
-    accruals = {r["_id"]: r for r in rows if r.get("entry_type") == "ACCRUAL"}
+    accruals = {r["_id"]: r for r in rows if r.get("entry_type") in ACCRUAL_TYPES}
     expected, issues, records, reversals = _specifications(store, accruals)
-    movements = {r["_id"]: r for r in rows if r.get("entry_type") != "ACCRUAL"}
+    quote_additions = {}
+    for parent in _all(store, "incentives"):
+        if parent.get("quote_allocation_revision") is None:
+            continue
+        try:
+            additions, adjustments = financial_history(store, parent)
+            quote_additions.update(additions)
+            expected.update(adjustments)
+        except (PublicationError, CalculationError, TypeError, KeyError, ValueError):
+            issues.append({"code": "INVALID_QUOTE_ALLOCATION_HISTORY", "source_incentive_id": parent["_id"]})
+    actual_additions = {k: r for k, r in accruals.items() if r.get("entry_type") == ADDITION}
+    for key in actual_additions.keys() | quote_additions.keys():
+        actual, spec = actual_additions.get(key), quote_additions.get(key)
+        if not actual or not spec or any(actual.get(k) != v for k, v in spec.items()):
+            issues.append({"code": "QUOTE_ADDITION_MISMATCH", "entry_id": key})
+        elif not store.find_one("audit_logs", {"_id": actual.get("audit_log_id"), "entity_id": key,
+                       "user_id": actual["created_by_user_id"], "action": "commission.quote_accrual_addition"}):
+            issues.append({"code": "FINANCIAL_AUDIT_MISSING", "entry_id": key})
+    movements = {r["_id"]: r for r in rows if r.get("entry_type") not in ACCRUAL_TYPES}
     for key in expected.keys() | movements.keys():
         actual, spec = movements.get(key), expected.get(key)
         if not actual or not spec or any(actual.get(k) != v for k, v in spec.items()) or not actual.get("audit_log_id"):
@@ -231,12 +257,13 @@ def project(store):
             issues.append({"code": "ORPHANED_PAYMENT_REFERENCE", "record_id": reference["_id"]})
     entries = []
     for key, entry in sorted(accruals.items()):
-        reasons, evidence = _eligibility(store, entry)
+        reasons, evidence = _eligibility(store, entry, quote_additions.get(key))
         try:
             accrued = amount(entry["amount_decimal"], entry["currency"])
             own = [r for r in movements.values() if r.get("source_accrual_id") == key]
             def total(kind):
                 return sum_amounts(amount(r["amount_decimal"], entry["currency"]) for r in own if r.get("entry_type") in kind)
+            accrued = sum_amounts([accrued, total({ADJUSTMENT})])
             pending = total({"RESERVATION", "RESERVATION_RELEASE"}).copy_negate()
             settled = total({"SETTLEMENT_DEBIT"}).copy_negate()
             reversed_amount = total({"ACCRUAL_REVERSAL"}).copy_negate()
@@ -257,6 +284,8 @@ def project(store):
         state = ("REVERSED" if accrued > 0 and reversed_amount == accrued else "PENDING_SETTLEMENT" if pending else
                  "PARTIALLY_SETTLED" if settled and free else "SETTLED" if settled else
                  "ELIGIBLE_FOR_SETTLEMENT" if available else "ACCRUED")
+        if "QUOTE_ALLOCATION_VOIDED" in reasons:
+            state = "VOIDED"
         entries.append({"accrual_entry_id": key, "recipient_id": entry.get("recipient_id"), "recipient_category": entry.get("recipient_category"),
             "currency": entry.get("currency"), "state": state, "reasons": sorted(set(reasons)), "evidence": evidence,
             **{name + "_decimal": str(value) for name, value in (("accrued", accrued), ("eligible", eligible), ("pending", pending),
@@ -266,7 +295,8 @@ def project(store):
             for field in ("accrued", "pending", "settled", "reversed", "recovery", "effective_settled"):
                 entries[-1][field + "_decimal"] = None
             entries[-1]["state"] = "REVIEW_REQUIRED"
-        entries[-1]["review_status"] = "REVIEW_REQUIRED" if set(reasons) - {"NOT_DUE", "NONPOSITIVE_ACCRUAL", "CANCELLED_SOURCE"} else "VERIFIED_RECORD"
+        normal_reasons = {"NOT_DUE", "NONPOSITIVE_ACCRUAL", "CANCELLED_SOURCE", "QUOTE_ALLOCATION_UNLOCKED", "QUOTE_ALLOCATION_VOIDED"}
+        entries[-1]["review_status"] = "REVIEW_REQUIRED" if set(reasons) - normal_reasons else "VERIFIED_RECORD"
         entries[-1]["payment_evidence"] = "UNVERIFIED" if "UNREPRESENTED_LEGACY_FINANCIAL_ACTIVITY" in reasons or "INVALID_ACCRUAL_AMOUNT" in reasons else "RECORDED_LEDGER_ONLY"
     # An issue discovered on a later entry must also quarantine earlier balances.
     if issues:
@@ -295,7 +325,7 @@ def _lock(tx, ids):
         reject("Provide 1–100 distinct accrual_entry_ids", "INVALID_SETTLEMENT", 422)
     entries = []
     for key in ids:
-        row = tx.find_one(COLLECTION, {"_id": key, "entry_type": "ACCRUAL"})
+        row = tx.find_one(COLLECTION, {"_id": key, "entry_type": {"$in": list(ACCRUAL_TYPES)}})
         if not row:
             reject("Accrual entry not found", "ACCRUAL_NOT_FOUND", 404)
         entries.append(row)
@@ -506,6 +536,11 @@ def reverse(store, actor, payload):
         repeated = _retry(tx, "commission_reversals", key, payload, actor)
         if repeated:
             return repeated
+        parent = tx.find_one("incentives", {"_id": entry.get("source_incentive_id")}) or {}
+        if parent.get("quote_allocation_revision") is not None:
+            state = tx.find_one(STATES, {"_id": parent.get("quotation_id")}) or {}
+            if not state.get("locked_at") or state.get("voided_at"):
+                reject("Edit the quote allocation or cancel the Order before it locks", "QUOTE_ALLOCATION_UNLOCKED")
         report = _fresh(tx, payload["balance_token"])
         projected = next(r for r in report["entries"] if r["accrual_entry_id"] == entry["_id"])
         if set(projected["reasons"]) & {"UNVERIFIED_ACCRUAL", "INVALID_SOURCE_REFERENCE", "UNREPRESENTED_LEGACY_FINANCIAL_ACTIVITY", "INVALID_ACCRUAL_AMOUNT"}:
@@ -575,7 +610,7 @@ def require_reversed(store, parents, *, order_id=None):
                         or store.count("incentive_adjustments", {"incentive_id": parent["_id"]})):
                     reject("Empty publication has unrepresented financial activity", "COMMISSION_ADJUSTMENT_REQUIRED")
     report = project(store)
-    ids = {r["_id"] for r in _all(store, COLLECTION) if r.get("source_incentive_id") in managed and r.get("entry_type") == "ACCRUAL"}
+    ids = {r["_id"] for r in _all(store, COLLECTION) if r.get("source_incentive_id") in managed and r.get("entry_type") in ACCRUAL_TYPES}
     if report["discrepancies"] or any(r["pending_decimal"] is None or r["accrued_decimal"] is None or r["reversed_decimal"] is None or Decimal(r["pending_decimal"]) != 0 or Decimal(r["accrued_decimal"]) != Decimal(r["reversed_decimal"])
             or set(r["reasons"]) & {"UNVERIFIED_ACCRUAL", "INVALID_SOURCE_REFERENCE", "UNREPRESENTED_LEGACY_FINANCIAL_ACTIVITY"}
             for r in report["entries"] if r["accrual_entry_id"] in ids):

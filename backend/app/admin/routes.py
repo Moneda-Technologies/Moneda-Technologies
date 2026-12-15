@@ -415,6 +415,8 @@ def update_pricing(product_id: str):
     product = store.find_one("products", {"_id": product_id})
     if not product:
         return failure("Product not found", status=404)
+    if (product.get("pricing") or {}).get("manage_by_thickness"):
+        return failure("Select an individual article and thickness in Price Lists", status=422)
     payload = request.get_json(silent=True) or {}
     pricing = {**product.get("pricing", {})}
     try:
@@ -511,6 +513,91 @@ def _master_price(value: Any, *, decimal_places: int = 2) -> float | None:
     return float(price.quantize(quantum))
 
 
+def _thickness_resources(row: dict[str, Any]) -> list[dict[str, Any]]:
+    pricing = row.get("pricing") or {}
+    if not pricing.get("manage_by_thickness"):
+        return [_resource_payload("product", row)]
+    base = _resource_payload("product", row)
+    result = []
+    for variant in row["configuration"]["thickness_variants"]:
+        thickness = variant["thickness_mm"]
+        key = str(thickness)
+        article = str(variant["article_no"])
+        price = pricing["variant_prices"][key]
+        metadata = (pricing.get("thickness_price_metadata") or {}).get(key, {})
+        status = metadata.get("status", "configured" if price is not None else "pending")
+        result.append({
+            **base, "id": f"{row['_id']}:{article}:{key}", "article_no": article,
+            "thickness_mm": thickness, "sku": f"{row['_id']}:{article}:{key}",
+            "pricing_status": status, "active": base["active"] and status != "inactive",
+            "price_updated_at": metadata.get("updated_at", row.get("created_at")),
+            "price_updated_by": metadata.get("updated_by"),
+            "pricing": {field: base["pricing"][field] for field in ("master_currency", "pricing_type", "unit")}
+                       | {"price_eur": price},
+        })
+    return result
+
+
+def _resolve_thickness_resource(store, resource_id: str):
+    product_id, separator, _ = resource_id.partition(":")
+    if not separator:
+        return None
+    row = store.find_one("products", {"_id": product_id})
+    if not row or not (row.get("pricing") or {}).get("manage_by_thickness"):
+        return None
+    return next(((row, item) for item in _thickness_resources(row) if item["id"] == resource_id), None)
+
+
+def _edit_thickness_resource(resource_id: str, payload: dict[str, Any]):
+    from app.finance.publication import PublicationError, atomic, audit_event
+
+    if payload.get("price_map") or payload.get("price_key"):
+        return failure("The article and thickness are selected by the resource ID", status=422)
+    try:
+        price = _master_price(payload["price_eur"])
+        store = current_app.extensions["store"]
+        actor = current_user() or {}
+
+        def apply(tx):
+            resolved = _resolve_thickness_resource(tx, resource_id)
+            if not resolved:
+                raise LookupError("Pricing variant not found")
+            row, variant = resolved
+            status = str(payload.get("pricing_status", variant["pricing_status"])).lower()
+            if status not in PRICE_STATUSES or (status == "configured" and price is None):
+                raise ValueError("Invalid status or missing EUR price for this thickness")
+            key = str(variant["thickness_mm"])
+            pricing = row["pricing"]
+            changed_at = utcnow()
+            editor = actor.get("name") or actor.get("email") or actor.get("_id")
+            updated = tx.update_one("products", {"_id": row["_id"]}, {"pricing": {
+                **pricing, "variant_prices": {**pricing["variant_prices"], key: price},
+                "thickness_price_metadata": {
+                    **(pricing.get("thickness_price_metadata") or {}),
+                    key: {"status": status, "updated_at": changed_at, "updated_by": editor},
+                },
+            }})
+            history = tx.insert_one("price_history", {
+                "resource_id": resource_id, "product_id": row["_id"], "entity_type": "product",
+                "article_no": variant["article_no"], "price_map": "variant_prices", "price_key": key,
+                "old_price_eur": variant["pricing"]["price_eur"], "new_price_eur": price,
+                "currency": "EUR", "unit": pricing["unit"], "pricing_status": status,
+                "changed_by": actor.get("_id"), "changed_by_name": editor,
+                "changed_at": changed_at, "effective_from": changed_at,
+                "reason": str(payload.get("reason") or "").strip()[:500], "source": "admin",
+            })
+            audit_event(tx, actor, "pricing.update", "product", resource_id, {"history_id": history["_id"]})
+            return next(item for item in _thickness_resources(updated) if item["id"] == resource_id)
+
+        return success(atomic(store, apply), "EUR master price updated")
+    except LookupError as exc:
+        return failure(str(exc), status=404)
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+    except ValueError as exc:
+        return failure(str(exc), status=422)
+
+
 def _find_pricing_resource(resource_id: str) -> tuple[str, str, dict[str, Any]] | None:
     store = current_app.extensions["store"]
     product = store.find_one("products", {"_id": resource_id})
@@ -566,7 +653,7 @@ def list_pricing_products():
         row.get("category_id") == "mpacks" and row.get("_id") != "mtech-mpack"
     )]
     bars, _ = store.list("blanket_bars", limit=10_000, sort="article_no", direction=1)
-    rows = [_resource_payload("product", row) for row in products] + [_resource_payload("bar", row) for row in bars]
+    rows = [item for row in products for item in _thickness_resources(row)] + [_resource_payload("bar", row) for row in bars]
     family = str(request.args.get("family", "all")).strip().lower()
     status = str(request.args.get("status", "all")).strip().lower()
     active = str(request.args.get("active", "all")).strip().lower()
@@ -579,7 +666,7 @@ def list_pricing_products():
         rows = [row for row in rows if row["active"] is (active == "true")]
     if search:
         rows = [row for row in rows if search in " ".join((
-            row["name"], row["article_no"], row["sku"], row["family_name"], row["category_name"],
+            row["name"], row["article_no"], row["sku"], row["family_name"], row["category_name"], str(row.get("thickness_mm", "")),
         )).lower()]
     rows.sort(key=lambda row: (row["family_name"], row["name"], row["article_no"]))
     return success({"items": rows, "total": len(rows)})
@@ -732,7 +819,7 @@ def price_lists():
         selected = selected_rows[0]
         source_metadata = next(iter((source_matrix.get(account_type) or {}).values()), {})
         return success({"account_type": account_type, "category": category, "product": "MPACK", "machine": {"manufacturer": selected.get("manufacturer"), "machine_model": selected.get("machine_model")}, "thicknesses": thicknesses, "matrix": rows, "currency": "EUR", "source": {key: source_metadata.get(key) for key in ("source", "source_document", "version", "valid_from", "valid_until")}})
-    items = [_resource_payload("product", row) for row in products] + [_resource_payload("bar", row) for row in bars]
+    items = [item for row in products for item in _thickness_resources(row)] + [_resource_payload("bar", row) for row in bars]
     pricing_config = store.find_one("pricing_configurations", {"_id": "client-pricing"}) or {}
     dealer_override = (pricing_config.get("dealer_underpacking") or {}).get("prices") or {}
     for item in items:
@@ -748,6 +835,9 @@ def price_lists():
         if category == "mpacks" and account_type == "DEALER":
             item["configured_override_count"] = sum(1 for value in dealer_override.values() if value is not None)
             item["pricing_note"] = "Dealer-specific values are shown only when configured; no values are invented."
+        elif item.get("thickness_mm") is not None:
+            item["source_document"] = "Blanket-Price-List.pdf"
+            item["pricing_note"] = "Shared EUR rate managed separately for this article and thickness."
         elif shared:
             item["pricing_note"] = "Shared blanket scope. Supplied Dealer and Distributor PDFs differ by region; source choice is pending, so existing canonical values were preserved."
     return success({"account_type": account_type, "category": category, "items": items, "total": len(items), "currency": "EUR", "valid_from": "2026-07-01", "valid_until": "2026-12-31"})
@@ -826,6 +916,11 @@ def update_mpack_price_list():
 @bp.get("/admin/pricing/products/<resource_id>")
 @permission_required("pricing.history")
 def pricing_product_detail(resource_id: str):
+    store = current_app.extensions["store"]
+    variant = _resolve_thickness_resource(store, resource_id)
+    if variant:
+        rows, total = store.list("price_history", {"resource_id": resource_id}, limit=100, sort="changed_at", direction=-1)
+        return success({**variant[1], "history": rows, "history_total": total})
     found = _find_pricing_resource(resource_id)
     if not found:
         return failure("Pricing resource not found", status=404)
@@ -842,10 +937,17 @@ def pricing_product_detail(resource_id: str):
 @bp.patch("/admin/pricing/products/<resource_id>")
 @superadmin_required
 def edit_master_price(resource_id: str):
+    if ":" in resource_id:
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict) or "price_eur" not in payload or str(payload.get("currency", "EUR")).upper() != "EUR":
+            return failure("An EUR master price is required", status=422)
+        return _edit_thickness_resource(resource_id, payload)
     found = _find_pricing_resource(resource_id)
     if not found:
         return failure("Pricing resource not found", status=404)
     entity_type, collection, row = found
+    if (row.get("pricing") or {}).get("manage_by_thickness"):
+        return failure("Select an individual article and thickness to edit its price", status=422)
     payload = request.get_json(silent=True) or {}
     currency = str(payload.get("currency", "EUR")).upper()
     if currency != "EUR":
@@ -903,6 +1005,10 @@ def edit_master_price(resource_id: str):
 @permission_required("pricing.history")
 def master_price_history(resource_id: str):
     store = current_app.extensions["store"]
+    variant = _resolve_thickness_resource(store, resource_id)
+    if variant:
+        rows, total = store.list("price_history", {"resource_id": resource_id}, limit=250, sort="changed_at", direction=-1)
+        return success({"items": rows, "total": total})
     if not _find_pricing_resource(resource_id):
         return failure("Pricing resource not found", status=404)
     rows, total = store.list("price_history", {

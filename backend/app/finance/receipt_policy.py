@@ -41,6 +41,18 @@ def invoice_eur(order, *, strict_currency=False):
         raise PublicationError(str(exc), 409, "INVOICE_CURRENCY_REVIEW_REQUIRED") from exc
 
 
+def is_legacy_zero_confirmed_receipt(row):
+    """Recognize a historical non-payment without masking inconsistent evidence."""
+    if str(row.get("status") or "").strip().upper() != "CONFIRMED" or row.get("currency") not in (None, "EUR"):
+        return False
+    fields = [key for key in ("amount_decimal", "payment_amount_decimal", "amount", "payment_amount")
+              if row.get(key) is not None]
+    try:
+        return bool(fields) and all(decimal_value(row[key], key) == 0 for key in fields)
+    except CalculationError:
+        return False
+
+
 def receipt_eur(row, *, strict_currency=False):
     try:
         currency = row.get("currency")

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Web X Press pricing fixture</title></head>
+<body><main id="fixture"></main><script type="module">
+import "/src/styles/main.css";
+import { pricingAdminPage } from "/src/pages/pricing-management";
+import { catalogPage } from "/src/pages/catalog";
+import { appStore } from "/src/state/store";
+const apiFetch = window.fetch.bind(window);
+window.previewResults = [];
+window.fetch = async (input, options) => {
+  const response = await apiFetch(input, options);
+  if (String(input).endsWith("/price-preview") && response.ok) {
+    const {data: {line}} = await response.clone().json();
+    window.previewResults.push({model: line.product_id, thickness: line.configuration.thickness_mm, rate: line.base_unit_price_master});
+  }
+  return response;
+};
+const fixture = document.querySelector("#fixture");
+appStore.set({
+  user: { _id: "user-demo-admin", name: "Demo Admin", role_id: "superadmin", permissions: [] },
+  company: { _id: "company-moneda-demo", name: "Demo Company" },
+  currency: "EUR",
+});
+window.showCalculator = async () => fixture.replaceChildren(await catalogPage("blankets"));
+fixture.replaceChildren(await pricingAdminPage());
+</script></body></html>

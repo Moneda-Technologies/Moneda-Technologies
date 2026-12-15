@@ -565,6 +565,8 @@ class MongoStore:
         self._create_index("user_bank_details", "user_id", unique=True)
         self._create_index("incentives", [("salesperson_id", ASCENDING), ("status", ASCENDING)])
         self._create_index("incentives", "order_id", unique=True)
+        self._create_index("quote_incentive_revisions", [("quotation_id", ASCENDING), ("revision", DESCENDING)], unique=True)
+        self._create_index("quote_incentive_revisions", [("quotation_id", ASCENDING), ("request_id", ASCENDING)], unique=True)
         self._create_index("credit_notes", [("order_id", ASCENDING), ("created_at", DESCENDING)])
         self._create_index("incentive_adjustments", [("incentive_id", ASCENDING), ("created_at", DESCENDING)])
         # Individual incentive configuration rows can be scoped by customer,

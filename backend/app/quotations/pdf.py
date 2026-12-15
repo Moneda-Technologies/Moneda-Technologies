@@ -321,6 +321,11 @@ def _render_reportlab_pdf(quotation: dict[str, Any], logo_path: Path) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
         ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
     ]))
+    # SimpleDocTemplate's frame leaves six points of padding at each edge.
+    frame_height = document.height - 12
+    _, table_height = items.wrap(document.width, frame_height)
+    # Keep the existing placement for tables that fit intact on a fresh page.
+    items.splitByRow = int(table_height > frame_height)
     story.extend([items, Spacer(1, 5 * mm)])
 
     total_rows = [("Subtotal", totals.get("subtotal", 0))]
@@ -376,8 +381,9 @@ def _render_reportlab_pdf(quotation: dict[str, Any], logo_path: Path) -> bytes:
             signature_image.hAlign = "CENTER"
         except Exception:
             signature_image = Spacer(1, 15 * mm)
-    signatory_name = safe(signature_snapshot.get("actor_name")) if isinstance(signature_snapshot, dict) and signature_snapshot.get("actor_name") else "Authorized signatory"
-    signature = Table([[Paragraph("AUTHORIZATION", label)], [signature_image], [Paragraph(f"<b>For Moneda Technologies</b><br/><font color='#70706b' size='6'>{signatory_name}</font>", normal)]], colWidths=[58 * mm])
+    signatory_name = safe(signature_snapshot.get("actor_name")) if isinstance(signature_image, Image) and isinstance(signature_snapshot, dict) and signature_snapshot.get("actor_name") else None
+    signatory_caption = f"{signatory_name}<br/>Authorized signatory" if signatory_name else "Authorized signatory"
+    signature = Table([[Paragraph("AUTHORIZATION", label)], [signature_image], [Paragraph(f"<b>For Moneda Technologies</b><br/><font color='#70706b' size='6'>{signatory_caption}</font>", normal)]], colWidths=[58 * mm])
     signature.setStyle(TableStyle([("LINEABOVE", (0, -1), (0, -1), .7, palette["black"]), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     commercial_block: list[Any] = []
     if quotation.get("customer_notes"):

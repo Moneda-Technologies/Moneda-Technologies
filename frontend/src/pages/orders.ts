@@ -1,5 +1,6 @@
+import { canManageQuoteAllocations, installQuoteAllocationTab } from "./quote-incentive-allocation";
 import { categoryDisplay } from "../utils/category-display";
-import { financeApi, orderApi } from "../api";
+import { financeApi, orderApi, quotationApi } from "../api";
 import { refreshIcons } from "../components/icons";
 import { openModal } from "../components/modal";
 import { openPdfViewer } from "../components/pdf-viewer";
@@ -385,5 +386,11 @@ export async function orderDetailPage(orderId: string): Promise<HTMLElement> {
     catch (error) { toast(error instanceof Error ? error.message : "Order status email could not be sent", "error"); }
     finally { button.disabled = false; }
   });
+  const actor = appStore.state.user;
+  const grid = body.querySelector<HTMLElement>(".document-detail-grid");
+  if (!isFinal && grid && actor && canManageQuoteAllocations(actor) && typeof order.quotation_id === "string") {
+    const [source] = await Promise.allSettled([quotationApi.get(order.quotation_id)]);
+    if (source.status === "fulfilled") installQuoteAllocationTab(grid, source.value, [], actor, "Order");
+  }
   refreshIcons(page); return page;
 }

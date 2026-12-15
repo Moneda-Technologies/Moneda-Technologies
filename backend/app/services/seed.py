@@ -392,7 +392,8 @@ def _catalog_seed(data_directory: Path) -> dict[str, Any]:
             "name": item["name"], "category_id": "blankets", "description": item.get("description") or item.get("application", ""),
             "commercial_unit": "pc",
             "pricing": {"master_currency": "EUR", "pricing_type": price["pricing_type"], "unit": price["unit"],
-                        "price": price.get("price_eur"), "variant_prices": price.get("variant_prices_eur", {})},
+                        "price": price.get("price_eur"), "variant_prices": price.get("variant_prices_eur", {}),
+                        **({"manage_by_thickness": True} if price.get("manage_by_thickness") else {})},
             "tax": {"mode": None, "rate": None, "override_enabled": False}, "discount_rules": _discount_rules(),
             "configuration": {
                 "configurator": "underlay" if is_underlay else "blanket", "product_type": "underlay" if is_underlay else "blanket",
@@ -542,6 +543,16 @@ def ensure_business_logic_schema(store: Store, data_directory: Path) -> dict[str
     # Keep the role registry current without removing any installation-specific
     # permissions.  Apply this policy merge once; later role-admin edits must
     # remain authoritative instead of being re-added on every restart.
+    from app.services.business_logic import customer_category_rates
+
+    legacy_customers, _ = store.list("customers", {"customer_incentive_rates": {"$exists": False},
+                                                  "customer_incentive_percentage": {"$gt": 0}}, limit=100_000)
+    for row in legacy_customers:
+        rates = customer_category_rates(row)
+        if rates:
+            store.update_one("customers", {"_id": row["_id"], "customer_incentive_rates": {"$exists": False}},
+                             {"customer_incentive_rates": rates})
+
     role_policy_migration = "business-logic-role-policy-v1"
     if not store.find_one("system_migrations", {"_id": role_policy_migration}):
         display_names = {
@@ -976,7 +987,12 @@ def seed(store: Store, data_directory: Path, *, demo_mode: bool) -> None:
         existing = store.find_one("products", {"_id": item["_id"]})
         if existing:
             # MongoDB is authoritative after an administrator changes pricing.
-            if store.count("price_history", {"product_id": item["_id"]}) and not item.get("configuration", {}).get("machine_sizes"):
+            if item["pricing"].get("manage_by_thickness"):
+                # Blanket sync owns this migration and preserves the pre-split record.
+                item["pricing"] = existing.get("pricing", item["pricing"])
+                item["pricing_status"] = existing.get("pricing_status", item["pricing_status"])
+                item["active"] = existing.get("active", item["active"])
+            elif store.count("price_history", {"product_id": item["_id"]}) and not item.get("configuration", {}).get("machine_sizes"):
                 item["pricing"] = existing.get("pricing", item["pricing"])
                 item["tax"] = existing.get("tax", item["tax"])
                 item["pricing_status"] = existing.get("pricing_status", item["pricing_status"])
@@ -1260,7 +1276,26 @@ def sync_blanket_catalog(store: Store, data_directory: Path) -> dict[str, int]:
             deactivated += 1
     upserted = 0
     for item in canonical:
-        if store.find_one("products", {"_id": item["_id"]}):
+        existing = store.find_one("products", {"_id": item["_id"]})
+        if existing:
+            if item["pricing"].get("manage_by_thickness"):
+                previous = existing.get("pricing") or {}
+                defaults = item["pricing"]
+                existing_rates = previous.get("variant_prices") or {}
+                variant_rates = {
+                    key: next((value for old_key, value in existing_rates.items() if float(old_key) == float(key) and (value is not None or previous.get("manage_by_thickness"))), default)
+                    for key, default in defaults["variant_prices"].items()
+                }
+                if previous and not previous.get("manage_by_thickness") and "legacy_model_pricing" not in existing:
+                    item["legacy_model_pricing"] = {
+                        "pricing": previous, "pricing_status": existing.get("pricing_status"),
+                        "price_updated_at": existing.get("price_updated_at"),
+                        "price_updated_by": existing.get("price_updated_by"),
+                        "price_updated_by_name": existing.get("price_updated_by_name"),
+                    }
+                item["pricing"] = {**previous, **defaults, "variant_prices": variant_rates}
+                item["pricing_status"] = "configured" if any(rate is not None for rate in variant_rates.values()) else "pending"
+                item["active"] = existing.get("active", item["active"])
             store.update_one("products", {"_id": item["_id"]}, item)
         else:
             _insert_default(store, "products", item)
