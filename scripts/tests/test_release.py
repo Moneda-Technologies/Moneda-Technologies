@@ -64,10 +64,77 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('release-gates:',text)
         self.assertNotIn('scripts/release.py gates',text)
         self.assertIn('  production:\n    needs: validate\n',text)
-        self.assertIn('StrictHostKeyChecking=yes',text)
-        self.assertIn('sha256sum --check --status',text)
-        self.assertIn('bundle/release.py verify bundle',text)
         self.assertIn("vars.PRODUCTION_DEPLOYMENT_ENABLED == 'true'",text)
+    def test_only_the_production_runner_moves_to_windows(self):
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+        validation, production = deploy.split("  production:\n", 1)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/ci.yml", validation)
+        self.assertNotIn("runs-on:", validation)
+        self.assertIn("  validate:\n    runs-on: ubuntu-latest", ci)
+        self.assertNotIn("windows-2025", ci)
+        self.assertEqual(deploy.count("runs-on: windows-2025"), 1)
+        self.assertIn("runs-on: windows-2025", production)
+        self.assertIn("actions/setup-python@", production)
+        self.assertIn("ssh.exe, scp.exe, ssh-keygen.exe", production)
+
+    def test_windows_job_verifies_and_transfers_the_exact_ci_artifact(self):
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+        required_in_order = (
+            "name: ${{ needs.validate.outputs.artifact_name }}",
+            "Get-FileHash -LiteralPath 'bundle/manifest.json' -Algorithm SHA256",
+            "$actualHash -cne $env:MANIFEST_HASH",
+            'hashlib.file_digest(stream, "sha256").hexdigest() != files[name]',
+            "python bundle/release.py verify bundle $env:SOURCE_SHA",
+            "$manifest.files.Keys",
+            'scp.exe -P 22 @options @bundleFiles "${target}:$release/"',
+        )
+        offset = 0
+        for guard in required_in_order:
+            with self.subTest(guard=guard):
+                offset = deploy.index(guard, offset) + len(guard)
+        self.assertIn('!= {*files, "manifest.json"}', deploy)
+        self.assertIn("$bundleFiles = @('bundle/manifest.json') +", deploy)
+        self.assertNotIn("bundle/*", deploy)
+        for output in ("manifest_hash", "source_sha"):
+            self.assertIn(f"${{{{ needs.validate.outputs.{output} }}}}", deploy)
+
+    def test_windows_transport_requires_the_existing_pinned_public_endpoint(self):
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+        for secret in ("VPS_HOST", "VPS_USER", "VPS_SSH_KEY", "VPS_KNOWN_HOSTS"):
+            self.assertIn(f"${{{{ secrets.{secret} }}}}", deploy)
+        self.assertIn('$target = "$env:VPS_USER@$env:VPS_HOST"', deploy)
+        self.assertIn("ssh-keygen.exe -F $env:VPS_HOST -f $knownHosts", deploy)
+        self.assertEqual(deploy.count("ssh.exe -p 22 @options $target"), 2)
+        self.assertEqual(deploy.count("scp.exe -P 22 @options @bundleFiles"), 1)
+        self.assertIn("'StrictHostKeyChecking=yes'", deploy)
+        self.assertIn("'GlobalKnownHostsFile=none'", deploy)
+        self.assertIn("'PreferredAuthentications=publickey'", deploy)
+        self.assertIn("'UserKnownHostsFile=", deploy)
+        self.assertIn("vars.VPS_COMPOSE_PROJECT", deploy)
+        self.assertIn('"/opt/apps/moneda/calculator/releases/$env:SOURCE_SHA-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"', deploy)
+        self.assertIn("test -d /opt/apps/moneda/calculator/releases && mkdir '$release'", deploy)
+        self.assertIn("bash '$release/deploy.sh' '$release' '$env:SOURCE_SHA' '$env:MANIFEST_HASH' '$env:COMPOSE_PROJECT'", deploy)
+        self.assertNotRegex(deploy.lower(), r"tailscale|ssh-keyscan|stricthostkeychecking=(?:no|accept-new)|userknownhostsfile=(?:nul|none)")
+        # Neither native client may be invoked without the shared strict options and explicit endpoint.
+        lines = deploy.splitlines()
+        for line in lines:
+            if line.strip().startswith(("ssh.exe ", "scp.exe ")):
+                self.assertIn("@options", line)
+                self.assertIn("$target", line.strip().replace("${target}", "$target"))
+
+    def test_windows_credentials_are_private_and_removed_after_transport(self):
+        deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+        transport, cleanup = deploy.split("          finally {", 1)
+        self.assertIn("$env:RUNNER_TEMP", transport)
+        self.assertIn("try {", transport)
+        self.assertLess(transport.index("Set-Acl -LiteralPath $keydir"), transport.index("::WriteAllText($key,"))
+        self.assertIn("SetAccessRuleProtection($true, $false)", transport)
+        self.assertIn("UTF8Encoding]::new($false)", transport)
+        self.assertIn("foreach ($path in @($key, $knownHosts))", cleanup)
+        self.assertIn("Remove-Item -LiteralPath $path", cleanup)
+        self.assertIn("Remove-Item -LiteralPath $keydir", cleanup)
+
     def test_server_path_never_builds_or_resolves_branch(self):
         text=(ROOT/'deploy.sh').read_text()
         for unsafe in ('git fetch','git reset','compose build','origin/main'):

@@ -22,31 +22,64 @@ jobs:
     needs: validate
     if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOYMENT_ENABLED == 'true'
     environment: production
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Check Windows runner tools
+        shell: pwsh
+        run: |
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw 'Python 3 is unavailable.' }
+          Get-Command -CommandType Application ssh.exe, scp.exe, ssh-keygen.exe -ErrorAction Stop | Out-Null
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.validate.outputs.artifact_name }}
           path: bundle
       - name: Verify artifact against trusted validation job output before executing it
+        shell: pwsh
         env:
           MANIFEST_HASH: ${{ needs.validate.outputs.manifest_hash }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
-          set -euo pipefail
-          printf '%s  bundle/manifest.json\n' "$MANIFEST_HASH" | sha256sum --check --status
-          python3 - <<'PY'
-          import hashlib,json
+          if ($env:SOURCE_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:MANIFEST_HASH -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'Invalid trusted artifact identity.'
+          }
+          $actualHash = (Get-FileHash -LiteralPath 'bundle/manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -cne $env:MANIFEST_HASH) { throw 'Artifact manifest SHA-256 mismatch.' }
+
+          @'
+          import hashlib
+          import json
+          import re
+          import stat
           from pathlib import Path
-          root=Path('bundle'); manifest=json.loads((root/'manifest.json').read_text())
-          for name, expected in manifest['files'].items():
-              if name != Path(name).name or (root/name).is_symlink(): raise SystemExit("Unsafe artifact path")
-              with (root/name).open("rb") as stream:
-                  if hashlib.file_digest(stream, "sha256").hexdigest() != expected: raise SystemExit("Artifact integrity failed")
-          PY
-          python3 bundle/release.py verify bundle "$SOURCE_SHA"
+
+          root = Path("bundle")
+          manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+          files = manifest["files"]
+          if {path.name for path in root.iterdir()} != {*files, "manifest.json"}:
+              raise SystemExit("Unexpected artifact contents")
+          for name in [*files, "manifest.json"]:
+              if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+                  raise SystemExit("Unsafe artifact path")
+              path = root / name
+              info = path.lstat()
+              if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                  raise SystemExit("Unsafe artifact file")
+              if name in files:
+                  with path.open("rb") as stream:
+                      if hashlib.file_digest(stream, "sha256").hexdigest() != files[name]:
+                          raise SystemExit("Artifact integrity failed")
+          '@ | python -I -
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact file validation failed.' }
+
+          python bundle/release.py verify bundle $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Release manifest validation failed.' }
       - name: Transfer verified bundle and run the fixed release controller
+        shell: pwsh
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -56,18 +89,60 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           MANIFEST_HASH: ${{ needs.validate.outputs.manifest_hash }}
         run: |
-          set -euo pipefail
-          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ && "$COMPOSE_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
-          [[ -n "$VPS_SSH_KEY" && -n "$VPS_KNOWN_HOSTS" ]]
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$MANIFEST_HASH" =~ ^[0-9a-f]{64}$ ]]
-          keydir=$(mktemp -d)
-          trap 'rm -f "$keydir/key" "$keydir/known_hosts"; rmdir "$keydir"' EXIT
-          printf '%s\n' "$VPS_SSH_KEY" > "$keydir/key"
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$keydir/known_hosts"
-          chmod 600 "$keydir/key" "$keydir/known_hosts"
-          target="$VPS_USER@$VPS_HOST"
-          release="/opt/apps/moneda/calculator/releases/$SOURCE_SHA-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          opts=(-i "$keydir/key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$keydir/known_hosts")
-          ssh "${opts[@]}" "$target" "test -d /opt/apps/moneda/calculator/releases && mkdir '$release'"
-          scp "${opts[@]}" bundle/* "$target:$release/"
-          ssh "${opts[@]}" "$target" "bash '$release/deploy.sh' '$release' '$SOURCE_SHA' '$MANIFEST_HASH' '$COMPOSE_PROJECT'"
+          if ($env:VPS_HOST -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z' -or
+              $env:VPS_USER -cnotmatch '\A[a-zA-Z_][a-zA-Z0-9_-]*\z' -or
+              $env:COMPOSE_PROJECT -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z' -or
+              $env:SOURCE_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:MANIFEST_HASH -cnotmatch '\A[0-9a-f]{64}\z' -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[0-9]+\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[0-9]+\z') {
+            throw 'Invalid deployment target or release identity.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:VPS_SSH_KEY) -or [string]::IsNullOrWhiteSpace($env:VPS_KNOWN_HOSTS)) {
+            throw 'Missing deployment SSH credentials.'
+          }
+
+          $keydir = Join-Path $env:RUNNER_TEMP ("moneda-ssh-" + [Guid]::NewGuid().ToString('N'))
+          $key = Join-Path $keydir 'key'
+          $knownHosts = Join-Path $keydir 'known_hosts'
+          try {
+            New-Item -Path $keydir -ItemType Directory -ErrorAction Stop | Out-Null
+            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetOwner($identity)
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+              $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
+            ))
+            Set-Acl -LiteralPath $keydir -AclObject $acl -ErrorAction Stop
+
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $privateKeyText = ($env:VPS_SSH_KEY -replace '\r\n?', "`n").TrimStart([char]0xFEFF).TrimEnd([char]10)
+            $knownHostsText = ($env:VPS_KNOWN_HOSTS -replace '\r\n?', "`n").TrimStart([char]0xFEFF).TrimEnd([char]10)
+            [System.IO.File]::WriteAllText($key, ($privateKeyText + "`n"), $utf8)
+            [System.IO.File]::WriteAllText($knownHosts, ($knownHostsText + "`n"), $utf8)
+            ssh-keygen.exe -F $env:VPS_HOST -f $knownHosts | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'No pinned SSH host key matches the deployment target.' }
+
+            $target = "$env:VPS_USER@$env:VPS_HOST"
+            $release = "/opt/apps/moneda/calculator/releases/$env:SOURCE_SHA-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            $knownHostsOption = 'UserKnownHostsFile="{0}"' -f ($knownHosts.Replace('\', '/'))
+            $options = @(
+              '-F', 'none', '-i', $key, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+              '-o', $knownHostsOption, '-o', 'GlobalKnownHostsFile=none',
+              '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'PreferredAuthentications=publickey'
+            )
+            $manifest = Get-Content -LiteralPath 'bundle/manifest.json' -Raw | ConvertFrom-Json -AsHashtable
+            $bundleFiles = @('bundle/manifest.json') + @($manifest.files.Keys | ForEach-Object { "bundle/$_" })
+
+            ssh.exe -p 22 @options $target "test -d /opt/apps/moneda/calculator/releases && mkdir '$release'"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the remote release directory.' }
+            scp.exe -P 22 @options @bundleFiles "${target}:$release/"
+            if ($LASTEXITCODE -ne 0) { throw 'Verified bundle transfer failed.' }
+            ssh.exe -p 22 @options $target "bash '$release/deploy.sh' '$release' '$env:SOURCE_SHA' '$env:MANIFEST_HASH' '$env:COMPOSE_PROJECT'"
+            if ($LASTEXITCODE -ne 0) { throw 'Remote release controller failed.' }
+          }
+          finally {
+            foreach ($path in @($key, $knownHosts)) {
+              if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Continue }
+            }
+            if (Test-Path -LiteralPath $keydir) { Remove-Item -LiteralPath $keydir -ErrorAction Stop }
+          }
