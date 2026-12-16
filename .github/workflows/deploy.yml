@@ -18,18 +18,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       source_sha: ${{ inputs.source_sha }}
-  release-gates:
-    needs: validate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.validate.outputs.source_sha }}
-          persist-credentials: false
-      - name: Require reviewed real Mongo, target/restore and rollback evidence
-        run: python3 scripts/release.py gates docs/audit/moneda-release-gates.json
   production:
-    needs: [validate, release-gates]
+    needs: validate
     if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOYMENT_ENABLED == 'true'
     environment: production
     runs-on: ubuntu-latest

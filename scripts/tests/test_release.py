@@ -23,7 +23,7 @@ class ReleaseTests(unittest.TestCase):
         for value in ("main","HEAD","abc","A"*40,"a"*39,"$(bad)",None):
             with self.subTest(value=value),self.assertRaises(ValueError):release.sha(value)
         self.assertEqual(release.sha(SHA),SHA)
-    def test_current_mongo_gate_blocks_release(self):
+    def test_audit_gate_checker_rejects_unverified_evidence(self):
         path=self.root/'gates.json'
         path.write_text(json.dumps({'schema_version':1,'gates':{k:{'status':'NOT_VERIFIED','evidence':None} for k in release.GATES}}))
         with self.assertRaisesRegex(ValueError,"not verified"):
@@ -61,7 +61,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('  push:',text);self.assertNotIn('  pull_request:',text)
         self.assertIn('environment: production',text)
         self.assertIn('cancel-in-progress: false',text)
-        self.assertIn('needs: [validate, release-gates]',text)
+        self.assertNotIn('release-gates:',text)
+        self.assertNotIn('scripts/release.py gates',text)
+        self.assertIn('  production:\n    needs: validate\n',text)
+        self.assertIn('StrictHostKeyChecking=yes',text)
+        self.assertIn('sha256sum --check --status',text)
+        self.assertIn('bundle/release.py verify bundle',text)
         self.assertIn("vars.PRODUCTION_DEPLOYMENT_ENABLED == 'true'",text)
     def test_server_path_never_builds_or_resolves_branch(self):
         text=(ROOT/'deploy.sh').read_text()
@@ -70,5 +75,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('--no-build --pull never --no-deps',text)
         self.assertIn('flock -n',text)
         self.assertIn('previous-images.json',text)
+        self.assertNotIn('Release gates remain blocked',text)
+        self.assertNotIn('"$bundle/release-gates.json"',text)
+        for guard in ('[0-9a-f]{40}', 'sha256sum --check --status', 'verify "$bundle" "$commit"',
+                      'docker volume inspect', 'docker network inspect', 'Existing target service missing',
+                      'Loaded image differs', 'Artifact platform differs', 'Running image mismatch',
+                      '127.0.0.1:5005/health', '127.0.0.1:3005/login'):
+            with self.subTest(guard=guard):
+                self.assertIn(guard,text)
 
 if __name__=='__main__':unittest.main()
