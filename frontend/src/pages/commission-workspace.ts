@@ -8,6 +8,8 @@ import { exactMoney, financialLabel, reasonLabel } from "../utils/commission-dis
 import { appStore } from "../state/store";
 import { renderIncentiveConfigurator } from "./incentive-configurator";
 
+import { renderEmployeeCommission } from "./employee-commission";
+
 type View = "overview" | "rules" | "allocations" | "settlements";
 const categories = ["EMPLOYEE_COMMISSION", "MANAGER_COMMISSION", "CUSTOMER_INCENTIVE"];
 const states = ["ACCRUED", "ELIGIBLE_FOR_SETTLEMENT", "PENDING_SETTLEMENT", "PARTIALLY_SETTLED", "SETTLED", "REVERSED"];
@@ -25,7 +27,18 @@ export async function commissionWorkspace(view: View = "overview"): Promise<HTML
   if (view === "rules") {
     if (!appStore.can("incentives.manage")) { host.innerHTML = emptyState("lock", "Rules access restricted", "Your existing permissions do not allow commission configuration."); return page; }
     host.innerHTML = skeleton();
-    try { await renderIncentiveConfigurator(page, host); } catch (error) { host.innerHTML = `<div class="notice warning" role="alert">${esc(error instanceof Error ? error.message : "Rules could not be loaded")}</div>`; }
+    const directory = () => renderEmployeeCommission(host, () => void advanced());
+    async function advanced(): Promise<void> {
+      host.innerHTML = '<button type="button" class="button button-secondary employee-commission-back">Back to employee commission</button><div data-advanced-workspace></div>';
+      host.querySelector("button")!.addEventListener("click", () => void directory());
+      const advancedHost = host.querySelector<HTMLElement>("[data-advanced-workspace]")!;
+      try {
+        await renderIncentiveConfigurator(page, advancedHost);
+      } catch (error) {
+        advancedHost.innerHTML = `<div class="notice warning" role="alert">${esc(error instanceof Error ? error.message : "Advanced rules could not be loaded")}</div>`;
+      }
+    }
+    await directory();
     return page;
   }
   host.innerHTML = `<section class="panel commission-filter-panel"><form data-filters class="commission-filters">

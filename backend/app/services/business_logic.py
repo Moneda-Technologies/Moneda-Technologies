@@ -229,7 +229,7 @@ def resolve_incentive_maximum(
             row, client_type=normalized_client, category_id=normalized_category,
             product_id=normalized_product, customer_id=normalized_customer,
             role_id=role_id, manager_role=manager_role,
-            allocation_type=normalized_allocation, include_maximum=True,
+            allocation_type="manager_override" if normalized_allocation == "second_manager_override" else normalized_allocation, include_maximum=True,
         )
     ]
 
@@ -252,6 +252,7 @@ def resolve_incentive_configuration(
     category_id: str, customer_id: Any = None, product_id: Any = None,
     allocation_type: str = "creator", effective_date: Any = None, strict: bool = False,
     include_explicit_maximum: bool = False,
+    commission_employee_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve an optional individual incentive without mutating history.
 
@@ -271,6 +272,12 @@ def resolve_incentive_configuration(
     customer_id = str(customer_id or "").strip() or None
     allocation_type = str(allocation_type or "creator").strip().lower()
     configs, _ = store.list("incentive_configurations", {}, limit=100_000)
+    configs = [row for row in configs if not row.get("commission_employee_id")
+               or row["commission_employee_id"] == commission_employee_id]
+    if allocation_type == "second_manager_override":
+        configs = [row for row in configs if commission_employee_id
+                   and row.get("commission_employee_id") == commission_employee_id]
+
     if strict:
         for row in configs:
             if _configuration_matches(row, user_id=user_id, role_id=role_id, manager_role=manager_role,
@@ -293,8 +300,21 @@ def resolve_incentive_configuration(
     selected: dict[str, Any] | None = None
     selected_from_person_configuration = False
     source = "NONE"
+    inherit_segment_default = False
     for scope, matcher in person_candidates:
         matches = [row for row in configs if _configuration_scope(row) == scope and matcher(row)]
+        if not matches:
+            continue
+        segment_settings = [
+            row for row in matches if scope == "category" and row.get("employee_workspace")
+            and str(row.get("client_type") or "").upper() == client_type
+        ]
+        if segment_settings:
+            matches = segment_settings
+        else:
+            scoped = [row for row in matches if row.get("commission_employee_id")
+                      and _incentive_status(row.get("status")) not in {"INHERIT", "NOT_CONFIGURED"}]
+            matches = scoped or [row for row in matches if not row.get("commission_employee_id")]
         if not matches:
             continue
         row = _strict_choice(matches, lambda item: str(item.get("updated_at") or item.get("created_at") or ""), strict=strict)
@@ -303,6 +323,9 @@ def resolve_incentive_configuration(
             return {"eligible": True, "status": status, "rate": 0.0, "source": f"PERSON_{scope.upper()}", "rule_id": row.get("_id"), "maximum_rate": None,
                     "configuration_updated_at": row.get("updated_at"), "configuration_created_at": row.get("created_at")}
         if status in {"INHERIT", "NOT_CONFIGURED"}:
+            if segment_settings:
+                inherit_segment_default = True
+                break
             continue
         selected, source = row, f"PERSON_{scope.upper()}"
         selected_from_person_configuration = True
@@ -311,7 +334,7 @@ def resolve_incentive_configuration(
     # Legacy user maps are treated as person/category configuration for
     # backwards compatibility.  A non-empty map is an explicit allow-list;
     # omitted categories therefore do not silently inherit a role default.
-    legacy_rates = recipient.get("incentive_rates")
+    legacy_rates = recipient.get("incentive_rates") if allocation_type != "second_manager_override" else None
     if strict and legacy_rates is not None and not isinstance(legacy_rates, dict):
         raise IncentiveConfigurationValidationError("Legacy incentive configuration must be a category map")
     legacy_values: list[float] = []
@@ -325,14 +348,16 @@ def resolve_incentive_configuration(
                 if strict:
                     raise IncentiveConfigurationValidationError("Invalid legacy incentive percentage") from None
                 continue
-    if selected is None and legacy_values and any(value != 0 for value in legacy_values):
+    if selected is None and not inherit_segment_default and legacy_values and any(value != 0 for value in legacy_values):
         if category_id in legacy_rates:
             selected = {"_id": None, "rate": legacy_rates.get(category_id), "base": "OC_NET_AMOUNT"}
             source = "PERSON_CATEGORY"
         else:
             return {"eligible": True, "status": "NOT_CONFIGURED", "rate": None, "source": "NONE", "maximum_rate": None}
 
-    rules, _ = store.list("incentive_rules", {}, limit=100_000)
+    rules = []
+    if allocation_type != "second_manager_override":
+        rules, _ = store.list("incentive_rules", {}, limit=100_000)
     if strict:
         for row in rules:
             if row.get("active") is not False and _configuration_matches(

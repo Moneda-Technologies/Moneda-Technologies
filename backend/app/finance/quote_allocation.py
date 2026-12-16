@@ -38,6 +38,14 @@ def parse_recipients(value):
     return recipients
 
 
+def recipient_allocation_type(document, user_id):
+    if user_id == document.get("manager_id_at_creation"):
+        return "manager_override"
+    if user_id == document.get("second_manager_id_at_creation"):
+        return "second_manager_override"
+    return "creator"
+
+
 def selected_lines(store, document, recipients):
     """Replacement internal recipients. Empty selection intentionally awards nobody."""
     lines = []
@@ -45,10 +53,12 @@ def selected_lines(store, document, recipients):
         user = store.find_one("users", {"_id": selection["user_id"]})
         if not eligible_recipient(user):
             raise CalculationError("A selected employee is no longer eligible")
-        connected_manager = user["_id"] == document.get("manager_id_at_creation")
+        allocation_type = recipient_allocation_type(document, user["_id"])
+        if allocation_type == "second_manager_override" and user.get("role_id") not in MANAGER_ROLES:
+            raise CalculationError("Second commission manager is ineligible")
         recipient_lines = build_incentive_lines(
             store, document, user,
-            allocation_type="manager_override" if connected_manager else "creator",
+            allocation_type=allocation_type,
             recipient_type="MANAGER" if user.get("role_id") in MANAGER_ROLES else "USER",
             quote_rates=selection["rates"],
         )
@@ -76,7 +86,9 @@ def preview(store, document, recipients=None):
     if recipients is not None:
         return summarize(document, selected_lines(store, document, recipients))
     lines, creator, manager = build_internal_incentive_lines(store, document)
-    eligible_ids = {user["_id"] for user in (creator, manager) if eligible_recipient(user)}
+    second_id = document.get("second_manager_id_at_creation")
+    second = store.find_one("users", {"_id": second_id}) if second_id else None
+    eligible_ids = {user["_id"] for user in (creator, manager, second) if eligible_recipient(user)}
     return summarize(document, [line for line in lines if line["recipient_user_id"] in eligible_ids])
 
 
@@ -349,7 +361,8 @@ def bind_initial(tx, source, final):
     # the saved commercial rate or give a newly added category an implicit rate.
     def rates(items):
         return {(line["recipient_user_id"], line["recipient_role"], line["category_id"],
-                 line["product_id"], line["incentive_rate_decimal"]) for line in items}
+                 line["product_id"], line["incentive_rate_decimal"],
+                 line.get("allocation_type") == "second_manager_override") for line in items}
     if rates(lines) != rates(revision["lines"]):
         raise PublicationError("Quote allocation rates or products changed; save a fresh revision before finalizing")
     return revision, lines

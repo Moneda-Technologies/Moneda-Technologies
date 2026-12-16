@@ -1254,6 +1254,7 @@ def convert_quotation(quotation_id: str):
         "company_snapshot": quotation.get("company_snapshot"), "customer_snapshot": quotation.get("customer_snapshot"),
         "salesperson_id": salesperson_id, "prepared_by_user_id": quotation.get("prepared_by_user_id") or salesperson_id, "created_by_user_id": user.get("_id"), "salesperson_snapshot": salesperson_snapshot,
         "created_by_role": user.get("role_id"),
+        "second_manager_id_at_creation": user.get("second_manager_id"),
         "manager_id_at_creation": user.get("manager_id"),
         "manager_at_creation": manager_snapshot(store, user),
         "client_type_at_creation": quotation.get("client_type_at_creation") or customer_client_type(quotation.get("customer_snapshot") or {}),

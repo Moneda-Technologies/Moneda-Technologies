@@ -250,6 +250,7 @@ class QuotationService:
             "company_id": customer_id, "company_snapshot": customer_snapshot,
             "created_by_user_id": user["_id"], "creator_snapshot": creator_snapshot,
             "created_by_role": user.get("role_id"),
+            "second_manager_id_at_creation": user.get("second_manager_id"),
             "manager_id_at_creation": user.get("manager_id"),
             "manager_at_creation": manager_snapshot(self.store, user),
             "client_type_at_creation": customer_client_type(customer_company),

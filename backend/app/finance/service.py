@@ -19,7 +19,7 @@ from app.services.business_logic import (
     manager_snapshot,
     normalize_client_type,
     normalize_price_list_account_type,
-    resolve_incentive_configuration,
+    resolve_incentive_configuration, valid_manager,
     resolve_incentive_maximum,
     resolve_incentive_rate,
     IncentiveConfigurationValidationError,
@@ -626,6 +626,7 @@ def build_incentive_lines(
             store, recipient=recipient, client_type=order.get("client_type_at_creation"),
             category_id=category_id, customer_id=order.get("customer_id"),
             product_id=product_id, allocation_type=allocation_type, strict=True,
+            commission_employee_id=order.get("created_by_user_id"),
             include_explicit_maximum=quote_rates is not None and category_id in quote_rates,
         )
         status = str(resolved.get("status") or "NOT_CONFIGURED").upper()
@@ -647,6 +648,8 @@ def build_incentive_lines(
             configured_rate = str(override)
             resolved = {**resolved, "status": status, "rate": configured_rate,
                         "source": "QUOTE_ALLOCATION", "maximum_rate": ceiling}
+        if status == "NOT_CONFIGURED" and allocation_type == "second_manager_override":
+            continue
         if status not in {"ENABLED", "DISABLED"} or configured_rate is None:
             raise CalculationError(f"Missing commission configuration for recipient {recipient['_id']} / {category_id}")
         rate = percentage(configured_rate)
@@ -691,6 +694,8 @@ def build_incentive_lines(
             "recipient_type": recipient_type or ("MANAGER" if str((recipient or {}).get("role_id") or "user") in {"manager", "manager_sales_admin"} else "USER"),
             "recipient_snapshot": _recipient_snapshot(recipient),
         })
+    if not inputs and allocation_type == "second_manager_override":
+        return []
     result = calculate_lines(inputs, "EUR")
     for snapshot, computed in zip(snapshots, result["lines"]):
         snapshot.update({"incentive_amount": float(computed["amount"]),
@@ -746,6 +751,17 @@ def build_internal_incentive_lines(
             for line in manager_lines:
                 line["oc_line_id"] = f"{line.get('oc_line_id')}:manager-team"
             lines.extend(manager_lines)
+        second_id = order.get("second_manager_id_at_creation")
+        if second_id:
+            second = valid_manager(store, second_id)
+            if not second or second_id in {creator["_id"], (manager or {}).get("_id")}:
+                raise CalculationError("Second commission manager is ineligible or duplicates another recipient")
+            second_lines = build_incentive_lines(
+                store, order, second, allocation_type="second_manager_override", recipient_type="MANAGER",
+            )
+            for line in second_lines:
+                line["oc_line_id"] = f"{line['oc_line_id']}:second-manager-team"
+            lines.extend(second_lines)
         return lines, creator, manager
 
     if creator_role == "manager_sales_admin":
@@ -950,6 +966,7 @@ def create_incentive_for_order(store: Any, order: dict[str, Any], salesperson: d
         "creator_user_id": creator.get("_id") or order.get("created_by_user_id"),
         "creator_role_snapshot": creator.get("role_id") or order.get("created_by_role"),
         "creator_snapshot": _recipient_snapshot(creator),
+        "second_manager_user_id": order.get("second_manager_id_at_creation"),
         "manager_user_id": manager.get("_id") if manager else order.get("manager_id_at_creation"),
         "manager_snapshot": order.get("manager_at_creation") or (manager_snapshot(store, creator) if manager else None),
         "client_type_snapshot": client_type,

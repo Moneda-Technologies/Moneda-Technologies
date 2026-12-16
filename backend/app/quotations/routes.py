@@ -452,7 +452,7 @@ def quotation_customer_commission(quotation_id: str):
 @permission_required("quotations.view")
 @permission_required("incentives.manage")
 def quotation_incentive_employees(quotation_id: str):
-    from app.finance.quote_allocation import ELIGIBLE_ROLES, RATE_STATES, eligible_recipient, employee_projection
+    from app.finance.quote_allocation import ELIGIBLE_ROLES, RATE_STATES, eligible_recipient, employee_projection, recipient_allocation_type
     from app.finance.calculation import CalculationError, customer_base, percentage, sum_amounts
     from app.finance.service import INCENTIVE_CATEGORIES
 
@@ -481,11 +481,18 @@ def quotation_incentive_employees(quotation_id: str):
     configs, _ = store.list("incentive_configurations", {"$or": [
         {"user_id": {"$in": employee_ids}}, {"recipient_user_id": {"$in": employee_ids}},
     ]}, limit=10_000, sort="updated_at", direction=-1) if eligible_rows else ([], 0)
+    from app.services.business_logic import resolve_incentive_configuration
     configured_by_user = {}
+    workspace_categories = {}
     roles_by_user = {row["_id"]: row["role_id"] for row in eligible_rows}
     for config in configs:
         user_id = config.get("user_id") or config.get("recipient_user_id")
         configured_role = config.get("recipient_role") or config.get("role")
+        allocation_type = recipient_allocation_type(quote, user_id)
+        if (config.get("employee_workspace") and config.get("allocation_type") == allocation_type
+                and config.get("commission_employee_id") in (None, quote.get("created_by_user_id"))
+                and config.get("category_id") in INCENTIVE_CATEGORIES):
+            workspace_categories.setdefault(user_id, set()).add(config["category_id"])
         if (user_id not in roles_by_user or
                 (configured_role and configured_role not in (roles_by_user[user_id], "*")) or
                 config.get("allocation_type") not in (None, "creator") or
@@ -503,6 +510,21 @@ def quotation_incentive_employees(quotation_id: str):
     def configured_rates(row):
         saved = row.get("incentive_rates")
         rates = {**configured_by_user.get(row["_id"], {}), **(saved if isinstance(saved, dict) else {})}
+        allocation_type = recipient_allocation_type(quote, row["_id"])
+        categories = workspace_categories.get(row["_id"], ())
+        if allocation_type == "second_manager_override":
+            rates = {}
+            categories = INCENTIVE_CATEGORIES
+        for category in categories:
+            resolved = resolve_incentive_configuration(
+                store, recipient=row, client_type=quote.get("client_type_at_creation"),
+                category_id=category, customer_id=quote.get("customer_id"),
+                allocation_type=allocation_type, commission_employee_id=quote.get("created_by_user_id"),
+            )
+            if resolved["rate"] is None:
+                rates.pop(category, None)
+            else:
+                rates[category] = resolved["rate"]
         result = {}
         for category in INCENTIVE_CATEGORIES:
             if category not in rates:

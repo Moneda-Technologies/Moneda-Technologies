@@ -72,3 +72,149 @@
   .commission-table td:last-child { border-bottom: 0; }
   .commission-detail-list { grid-template-columns: 1fr; }
 }
+
+.employee-commission-heading,
+.employee-commission-filters,
+.employee-commission-pagination,
+.employee-commission-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-end: 1rem;
+}
+
+.employee-commission-heading,
+.employee-commission-pagination {
+  justify-content: space-between;
+}
+
+.employee-commission-pagination {
+  justify-content: flex-end;
+  margin-block: 1rem 0;
+}
+
+.employee-commission-pagination span {
+  margin-inline-end: auto;
+}
+
+.employee-commission-filters {
+  align-items: flex-end;
+}
+
+.employee-commission-filters label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  flex: 0 1 17rem;
+}
+
+.employee-commission header p {
+  margin-block: 0.3rem 0;
+}
+
+.employee-commission-tabs,
+.employee-commission-back {
+  margin-block: 1rem;
+}
+
+.employee-commission [data-employee-results] .table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.employee-commission-table {
+  width: 100%;
+}
+
+.employee-commission-table th,
+.employee-commission-table td {
+  text-align: start;
+  vertical-align: top;
+}
+
+.employee-commission-table input,
+.employee-commission-table select {
+  min-width: 5rem;
+}
+
+.employee-commission-table small {
+  display: block;
+}
+
+.employee-commission-name {
+  font: inherit;
+  font-weight: 700;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.employee-settings-modal {
+  max-width: 900px;
+  max-height: 85dvh;
+}
+
+.employee-settings-modal .modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.employee-settings-tabs,
+.employee-settings-footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.75rem var(--panel-padding);
+}
+
+.employee-settings-tabs { border-bottom: 1px solid var(--border); }
+.employee-settings-tabs .button { min-width: 0; white-space: normal; }
+.employee-settings-footer { border-top: 1px solid var(--border); justify-content: flex-end; align-items: center; }
+.employee-settings-footer .field-error { flex: 1 1 12rem; }
+.employee-settings-identity h3 { font-size: 1.1rem; font-weight: 700; }
+.employee-settings-identity p { margin-block: 0.25rem; }
+.employee-settings-segment { margin-block: 1rem; }
+.employee-settings-segment label { display: grid; gap: 0.35rem; max-width: 18rem; }
+.employee-settings-segment p, .employee-settings-recipient { margin-block: 0.5rem; }
+
+.employee-settings-columns,
+.employee-settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 0.8fr);
+  align-items: start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.employee-settings-columns { background: var(--surface-2, #f5f5f4); }
+.employee-settings-row small { display: block; }
+.employee-settings-row select { width: 100%; min-width: 0; }
+.employee-settings-individual { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.employee-settings-individual select { flex: 1 1 7rem; }
+.employee-settings-percent { display: flex; align-items: center; gap: 0.45rem; }
+.employee-settings-percent[hidden], .employee-settings-footer [hidden] { display: none; }
+.employee-settings-percent input { width: 4.5rem; min-width: 0; }
+.employee-settings-mobile-label { display: none; }
+
+@media (max-width: 620px) {
+  .employee-settings-modal { max-height: 85dvh; }
+  .employee-settings-tabs .button { flex: 1 1 0; padding-inline: 0.35rem; font-size: 0.8rem; }
+  .employee-settings-columns { display: none; }
+  .employee-settings-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    margin-block: 0.6rem;
+  }
+  .employee-settings-row > strong,
+  .employee-settings-individual { grid-column: 1 / -1; }
+  .employee-settings-individual { grid-row: 3; }
+  .employee-settings-individual .employee-settings-mobile-label { flex-basis: 100%; }
+  .employee-settings-mobile-label { display: block; font-size: 0.8rem; }
+  .employee-settings-footer .field-error:empty { display: none; }
+  .employee-settings-footer .field-error:not(:empty) { flex-basis: 100%; }
+}

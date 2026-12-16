@@ -55,8 +55,8 @@ def authorize_user_update(actor: dict[str, Any], target: dict[str, Any], changes
     protect_superadmin_target(actor, target)
     if changes.get("role_id") == "superadmin":
         require_superadmin(actor)
-    if "role_id" in changes and actor.get("role_id") not in {"admin", "superadmin"}:
-        raise UserPolicyError("Only administrators can manage user roles", code="hierarchy_management_forbidden")
+    if {"role_id", "manager_id", "second_manager_id"} & changes.keys() and actor.get("role_id") not in {"admin", "superadmin"}:
+        raise UserPolicyError("Only administrators can manage the user hierarchy", code="hierarchy_management_forbidden")
     if target.get("_id") == actor.get("_id"):
         if "role_id" in changes and changes["role_id"] != target.get("role_id"):
             raise UserPolicyError("You cannot change your own role", code="self_role_change_forbidden")
@@ -83,7 +83,7 @@ def save_user_update(store, *, actor_id: str, target: dict[str, Any], changes: d
     """
     validate_user_update_payload(changes)
     allowed = {
-        "name", "phone", "role_id", "manager_id", "company_ids", "customer_company_ids",
+        "name", "phone", "role_id", "manager_id", "second_manager_id", "company_ids", "customer_company_ids",
         "customer_ids", "active", "device_access_mode", "incentive_rates", "incentive_percentage",
     }
     if not set(changes).issubset(allowed):
@@ -101,6 +101,15 @@ def save_user_update(store, *, actor_id: str, target: dict[str, Any], changes: d
         authorize_user_update(actor, fresh, changes)
         if fresh.get("role_id") != target.get("role_id"):
             raise UserPolicyError("User role changed; reload before editing", status=409, code="user_update_conflict")
+        manager_fields = {"manager_id", "second_manager_id"}
+        if manager_fields & changes.keys():
+            from app.services.business_logic import is_manager
+            managers = [changes.get(field, fresh.get(field)) for field in ("manager_id", "second_manager_id")]
+            if any(fresh.get(field) != target.get(field) for field in manager_fields):
+                raise UserPolicyError("Manager assignments changed; reload before editing", status=409, code="user_update_conflict")
+            for manager_id in filter(None, managers):
+                if not is_manager(find("users", {"_id": manager_id, "active": {"$ne": False}})):
+                    raise UserPolicyError("Select an active Manager / Sales Admin", status=422, code="invalid_manager_assignment")
         if "role_id" in changes and not find("roles", {"_id": changes["role_id"]}):
             raise UserPolicyError("Role not found", status=422, code="invalid_role")
         if fresh.get("role_id") == "superadmin" and (

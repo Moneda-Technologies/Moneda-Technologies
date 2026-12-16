@@ -16,11 +16,45 @@ function report(url:URL) {
 }
 window.fetch = async (input,init) => {
   const url=new URL(String(input),location.origin); const method=init?.method||'GET';
-  w.requests.push({path:url.pathname,method,body:init?.body?JSON.parse(String(init.body)):null});
+  w.requests.push({path:url.pathname,method,body:init?.body?JSON.parse(String(init.body)):null,search:url.search});
   if(method==='GET'&&w.failReports&&url.pathname.includes('/balances'))return new Response(JSON.stringify({success:false,message:'Synthetic report unavailable'}),{status:503,headers:{'Content-Type':'application/json'}});
   if(method!=='GET'&&w.failPosts)return new Response(JSON.stringify({success:false,message:'Synthetic stale transaction rejected'}),{status:409,headers:{'Content-Type':'application/json'}});
   let data:any=report(url);
-  if(url.pathname.includes('incentive-configurator'))data={customer_types:['WHOLESALER'],product_types:[{id:'blankets',name:'Blankets'}],users:[{_id:'employee-test',name:'Synthetic Employee',manager:{name:'Synthetic Manager'},configurations:[{customer_type:'WHOLESALER',product_type_id:'blankets',product_type_name:'Blankets',user_rate:3,manager_team_rate:1}]}],managers:[],rule_groups:[],maximum_rules:[],individual_configurations:[]};
+  const alice = {id:"employee-test", name:"Synthetic Employee", email:"employee@example.test",
+    role_id:"user", role:"Salesperson", designation:"Regional Sales", summary:"Individual configuration",
+    managers:[{id:"manager-one",name:"Primary Manager",role:"Sales Admin",role_id:"manager_sales_admin"},
+      {id:"manager-two",name:"Second Manager",role:"Sales Admin",role_id:"manager_sales_admin"}]};
+  const backup = {...alice, id:"employee-extra",name:"Additional Salesperson",email:"additional@example.test",managers:[]};
+  if(url.pathname.endsWith('/commission-employees')){
+    const q = url.searchParams.get("q") || "";
+    const role = url.searchParams.get("role") || "";
+    const page = Number(url.searchParams.get("page"));
+    const employees = [alice,backup].filter(row => (!role || row.role_id===role) && [row.name,row.email,row.role].some(v=>v.toLowerCase().includes(q.toLowerCase())));
+    data = {items:employees.slice(page-1,page), page,pages:Math.max(1,employees.length),total:employees.length,roles:{user:"Salesperson",manager_sales_admin:"Sales Admin"}};
+  }
+  else if(url.pathname.endsWith('/settings')){
+    const subject = url.pathname.includes('employee-extra') ? backup : alice;
+    const clientType = url.searchParams.get("client_type") || "WHOLESALER";
+    const segments = [{id:"WHOLESALER",label:"Distributor"},{id:"DEALER",label:"Dealer"},{id:"CUSTOMER",label:"Customer"}];
+    const settings = (recipient:any, slot:string) => {
+      const isSaved = w.savedSettings?.slot===slot && w.savedSettings?.client_type===clientType;
+      const bySlot: Record<string, number> = {creator:2, manager:1.5, second_manager:1};
+      const rate = isSaved ? Number(w.savedSettings.categories.blankets.rate) : bySlot[slot];
+      return {recipient, issue:recipient ? null : "No manager is assigned for this position.",
+        editable:Boolean(recipient), categories:recipient ? [
+          {id:"blankets",saved_rate:rate,has_setting:true,status:"ENABLED",effective_rate:rate,source:"PERSON_CATEGORY",effective_status:"ENABLED",maximum:3,issue:null},
+          {id:"mpacks",saved_rate:null,has_setting:false,status:"INHERIT",effective_rate:clientType==="DEALER"?1.5:1,source:"CATEGORY_ROLE",effective_status:"ENABLED",maximum:3,issue:null},
+          {id:"chemicals",saved_rate:null,has_setting:false,status:"INHERIT",effective_rate:null,source:"NONE",effective_status:"NOT_CONFIGURED",maximum:null,issue:null},
+        ] : []};
+    };
+    if(method==="PUT"){w.savedSettings=JSON.parse(String(init?.body));data={saved:true};}
+    else {
+      if(w.delaySegment) await new Promise(resolve=>setTimeout(resolve,300));
+      data={employee:subject,client_type:clientType,segments,slots:{creator:settings(subject,"creator"),
+          manager:settings(subject.managers[0],"manager"),second_manager:settings(subject.managers[1],"second_manager")}};
+    }
+  }
+  else if(url.pathname.includes('incentive-configurator'))data={customer_types:['WHOLESALER'],product_types:[{id:'blankets',name:'Blankets'}],users:[{_id:'employee-test',name:'Synthetic Employee',manager:{name:'Synthetic Manager'},configurations:[{customer_type:'WHOLESALER',product_type_id:'blankets',product_type_name:'Blankets',user_rate:3,manager_team_rate:1}]}],managers:[],rule_groups:[],maximum_rules:[],individual_configurations:[]};
   else if(url.pathname.endsWith('/synthetic-settlement'))data={...settlement,state_token:'synthetic-state-token'};
   else if(url.pathname.endsWith('/authorize-action'))data={authorization_token:'synthetic-action-token',facts:{settlement_id:'synthetic-settlement',recipient_id:'employee-test',beneficiary_reference:'employee-test',currency:'EUR',amount_decimal:url.pathname.endsWith('/authorize-action')?JSON.parse(String(init?.body)).request.amount_decimal||'2.00':'2.00',status:'PENDING_SETTLEMENT'}};
   else if(method!=='GET')data={...settlement,status:url.pathname.includes('record-payment')?'SETTLED':'PENDING_SETTLEMENT'};

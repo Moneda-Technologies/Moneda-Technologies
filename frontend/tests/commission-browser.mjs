@@ -80,6 +80,80 @@ try {
   assert.ok(await evaluate("Boolean(document.querySelector('dialog [type=submit]').disabled)"));checks++;
   acceptConfirmation=false;
   await evaluate("document.querySelector('dialog').close();window.failPosts=false;window.showCommission('rules')");
+  await wait("Boolean(document.querySelector('[data-settings=employee-test]'))");
+  assert.ok(await evaluate("document.body.textContent.includes('Primary Manager, Second Manager')"));checks++;
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-add-incentive-rule]'))"),false);checks++;
+  await evaluate("document.querySelector('[data-next]').click()");
+  await wait("Boolean(document.querySelector('[data-settings=employee-extra]'))");checks++;
+  await evaluate("document.querySelector('[data-settings=employee-extra]').click()");
+  await wait("Boolean(document.querySelector('[data-slot=second_manager]'))");
+  await evaluate("document.querySelector('[data-slot=second_manager]').click()");
+  assert.ok(await evaluate("document.querySelector('dialog').textContent.includes('No manager is assigned')"));checks++;
+  await evaluate("document.querySelector('dialog').close();const search=document.querySelector('[data-search]');search.value='employee@example.test';search.dispatchEvent(new Event('input',{bubbles:true}))");
+  await wait("window.requests.some(r=>r.search.includes('employee%40example.test')) && Boolean(document.querySelector('[data-settings=employee-test]'))");checks++;
+  await evaluate("document.querySelector('[data-settings=employee-test]').click()");
+  await wait("Boolean(document.querySelector('[data-slot=creator]'))");
+  assert.ok(await evaluate("document.querySelector('dialog').textContent.includes('Regional Sales')"));checks++;
+  assert.ok(await evaluate("!document.querySelector('dialog [name=net]') && !document.querySelector('dialog [data-projected]')"));checks++;
+  assert.ok(await evaluate("document.querySelector('[data-category=chemicals]').textContent.includes('Not configured') && document.querySelector('[data-category=chemicals] [data-setting=rate]').parentElement.hidden"));checks++;
+  const captureEditor=async name=>{
+    const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    await writeFile(path.join(folder,`${name}.png`),Buffer.from(shot.data,'base64'));
+  };
+  const assertEditorFits=async width=>{
+    const metrics=await evaluate(`(()=>{
+      const modal=document.querySelector('.employee-settings-modal');
+      const body=modal.querySelector('.modal-body');
+      const footer=modal.querySelector('.employee-settings-footer');
+      const tabs=modal.querySelector('.employee-settings-tabs');
+      const rect=modal.getBoundingClientRect();
+      return {width:innerWidth,left:rect.left,right:rect.right,outer:modal.scrollWidth,client:modal.clientWidth,body:body.scrollWidth,bodyClient:body.clientWidth,
+        viewportLeft:visualViewport.offsetLeft,viewportRight:visualViewport.offsetLeft+visualViewport.width,
+        footer:footer.getBoundingClientRect().bottom,tabs:tabs.getBoundingClientRect().top,height:visualViewport.height+visualViewport.offsetTop,
+        button:footer.querySelector('[data-save]').getBoundingClientRect().height};
+    })()`);
+    assert.ok(metrics.left>=metrics.viewportLeft-1 && metrics.right<=metrics.viewportRight+1 &&
+      metrics.outer<=metrics.client+1 && metrics.body<=metrics.bodyClient+1 && metrics.footer<=metrics.height && metrics.tabs>=0 && metrics.button>0,
+      `Employee settings overflow at ${width}: ${JSON.stringify(metrics)}`);
+    checks++;
+  };
+  for(const width of [390,1366,1920]){
+    await call('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:width===1366?768:1080,deviceScaleFactor:1,mobile:width===390});
+    await call('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+    await evaluate("window.scrollTo(0,0);document.activeElement?.blur()");
+    await sleep(240);
+    await assertEditorFits(width);
+    if(width===390){
+      await captureEditor('employee-incentive-mobile');
+      await evaluate("document.querySelector('.employee-settings-modal .modal-body').scrollTop=350");
+      await assertEditorFits(width);
+      await captureEditor('employee-incentive-mobile-rates');
+      await evaluate("document.querySelector('.employee-settings-modal .modal-body').scrollTop=0");
+    }
+  }
+  for(const [slot, name, recipient] of [['creator','creator','Synthetic Employee'],['manager','manager','Primary Manager'],['second_manager','second-manager','Second Manager']]){
+    await evaluate(`document.querySelector('[data-slot=${slot}]').click()`);
+    assert.ok(await evaluate(`document.querySelector('dialog form').textContent.includes('${recipient}')`));checks++;
+    await captureEditor(`employee-incentive-${name}`);
+  }
+  await evaluate("(()=>{window.delaySegment=true;const segment=document.querySelector('dialog [name=client_type]');segment.value='DEALER';segment.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  assert.ok(await evaluate("document.querySelector('dialog [data-save]').disabled"));checks++;
+  await wait("document.querySelector('dialog [data-category=mpacks]').textContent.includes('1.5%')");
+  await evaluate("window.delaySegment=false");
+  await evaluate("(()=>{const rate=document.querySelector('dialog [data-setting=rate]');rate.value='3.5';return rate.checkValidity()})()").then(valid=>assert.equal(valid,false));checks++;
+  await evaluate("(()=>{const rate=document.querySelector('dialog [data-setting=rate]');rate.value='2.5';rate.dispatchEvent(new Event('input',{bubbles:true}));})()");
+  assert.ok(await evaluate("!document.querySelector('dialog [data-save]').disabled"));checks++;
+  await evaluate("document.querySelector('dialog [data-save]').click()");
+  await wait("window.savedSettings?.recipient_id==='manager-two' && document.querySelector('dialog [data-category=blankets]').textContent.includes('2.5%')");checks++;
+  assert.equal(await evaluate("window.savedSettings.client_type"),"DEALER");checks++;
+  await evaluate("window.directoryRequestsBeforeClose=window.requests.filter(r=>r.path.endsWith('/commission-employees')).length;document.querySelector('dialog [data-cancel]').click()");
+  await wait("window.requests.filter(r=>r.path.endsWith('/commission-employees')).length>window.directoryRequestsBeforeClose && Boolean(document.querySelector('[data-settings=employee-test]'))");
+  await evaluate("document.querySelector('[data-settings=employee-test]').click()");
+  await wait("Boolean(document.querySelector('dialog [data-setting=status]'))");
+  await evaluate("(()=>{const status=document.querySelector('dialog [data-setting=status]');status.value='DISABLED';status.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('dialog [data-cancel]').click()})()");
+  assert.equal(await evaluate("window.requests.filter(r=>r.path.includes('commission-employees')&&r.method==='PUT').length"),1);checks++;
+  await evaluate("document.querySelector('[data-advanced]').click()");
+  await wait("Boolean(document.querySelector('[data-add-incentive-rule]'))");
   await evaluate("document.querySelector('[data-add-incentive-rule]').click()");
   await wait("Boolean(document.querySelector('dialog form'))");
   await evaluate("document.querySelector('dialog [name=user_id]').value='employee-test';document.querySelector('dialog [name=rate]').value='3.3'");

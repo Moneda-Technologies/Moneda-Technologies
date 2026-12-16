@@ -29,6 +29,8 @@ from app.admin.user_policy import (
     require_superadmin, role_change_event, save_user_update, validate_user_update_payload,
 )
 from app.catalog.service import is_legacy_product
+from app.finance.calculation import percentage
+from app.finance.publication import PublicationError, atomic, audit_event
 from app.finance.service import INCENTIVE_CATEGORIES, INCENTIVE_ELIGIBLE_ROLES, INCENTIVE_PERCENTAGES
 from app.services.business_logic import (
     CLIENT_TYPES,
@@ -38,7 +40,6 @@ from app.services.business_logic import (
     IncentiveConfigurationValidationError,
     MANAGER_ROLE_IDS,
     resolve_incentive_maximum,
-    normalize_client_type,
     resolve_incentive_configuration,
     resolve_incentive_rate,
     valid_manager,
@@ -334,7 +335,7 @@ def _configuration_validation_maximum(
 
 
 def _normalise_manager_id(store, manager_id: Any, *, target_role_id: str, target_user_id: str | None = None) -> str | None:
-    """Validate the canonical one-manager relationship; never infer one."""
+    """Validate an explicit reporting relationship."""
     if target_role_id != "user":
         if manager_id not in (None, "", False):
             raise ValueError("Only User accounts can be assigned to a manager")
@@ -1041,10 +1042,10 @@ def list_users():
     if str(actor.get("role_id") or "") == "superadmin":
         incentive_categories = [{"_id": key, "name": name} for key, name in INCENTIVE_CATEGORIES.items()]
     roles = {row["_id"]: row for row in store.list("roles", limit=100)[0]}
-    manager_rows = [
-        {"_id": row.get("_id"), "name": row.get("name"), "email": row.get("email"), "role_id": row.get("role_id")}
-        for row in rows if str(row.get("role_id") or "") in MANAGER_ROLE_IDS and row.get("active", True) is not False
-    ]
+    managers, _ = store.list("users", {
+        "active": {"$ne": False}, "role_id": {"$in": sorted(MANAGER_ROLE_IDS)},
+    }, limit=100_000, sort="name", direction=1)
+    manager_rows = [{key: row.get(key) for key in ("_id", "name", "email", "role_id")} for row in managers]
     customer_rows, _ = store.list("customers", {"active": {"$ne": False}, "status": {"$ne": "archived"}}, limit=100_000)
     assigned_by_user: dict[str, list[str]] = {}
     for customer in customer_rows:
@@ -1066,6 +1067,8 @@ def list_users():
             row.pop("incentive_categories", None)
         role = roles.get(row.get("role_id"), {})
         manager = store.find_one("users", {"_id": row.get("manager_id")}) if row.get("manager_id") else None
+        second = store.find_one("users", {"_id": row["second_manager_id"]}) if row.get("second_manager_id") else None
+        row["second_manager"] = {"_id": second["_id"], "name": second.get("name")} if second else None
         row["manager_id"] = manager.get("_id") if manager else None
         row["manager"] = {"_id": manager.get("_id"), "name": manager.get("name"), "email": manager.get("email")} if manager else None
         if row.get("photo_path"):
@@ -1091,7 +1094,7 @@ def list_users():
         if str(actor.get("role_id") or "") == "superadmin":
             configured = row.get("incentive_rates") if isinstance(row.get("incentive_rates"), dict) else {}
             if not configured:
-                config_rows, _ = store.list("incentive_configurations", {"user_id": row.get("_id")}, limit=10_000)
+                config_rows, _ = store.list("incentive_configurations", {"user_id": row.get("_id"), "commission_employee_id": None}, limit=10_000)
                 configured = {str(config.get("category_id")): config.get("incentive_percentage") for config in config_rows if config.get("category_id")}
             row["incentive_rates"] = configured
             row["incentive_categories"] = incentive_categories
@@ -1291,6 +1294,9 @@ def create_user():
 
     try:
         manager_id = _normalise_manager_id(store, payload.get("manager_id"), target_role_id=role_id)
+        second_manager_id = _normalise_manager_id(store, payload.get("second_manager_id"), target_role_id=role_id)
+        if second_manager_id and (not manager_id or second_manager_id == manager_id):
+            raise ValueError("Assign a distinct primary manager before assigning a second manager")
     except ValueError as exc:
         return failure(str(exc), status=422, error="invalid_manager_assignment")
 
@@ -1320,6 +1326,7 @@ def create_user():
         "role_id": role_id,
         "device_limit": 2 if role_id == "superadmin" else 1,
         "manager_id": manager_id,
+        "second_manager_id": second_manager_id,
         "customer_ids": customer_ids,
         "customer_company_ids": customer_ids,
         "company_ids": customer_ids,
@@ -1398,6 +1405,7 @@ def create_user():
         "old_role": None,
         "new_role": role_id,
         "manager_id": manager_id,
+        "second_manager_id": second_manager_id,
         "customer_ids": customer_ids,
         "invitation_email_status": invitation_changes["invitation_email_status"],
         "diagnostic_id": diagnostic_id,
@@ -1453,17 +1461,20 @@ def update_user(user_id: str):
         return failure("Role not found", status=422, error="invalid_role")
     if "incentive_percentage" in payload:
         return failure("Incentives must be configured by category", status=422, error="category_incentive_configuration_required")
-    allowed = {"name", "phone", "role_id", "manager_id", "company_ids", "customer_company_ids", "customer_ids", "active", "device_access_mode", "incentive_rates"}
+    allowed = {"name", "phone", "role_id", "manager_id", "second_manager_id", "company_ids", "customer_company_ids", "customer_ids", "active", "device_access_mode", "incentive_rates"}
     changes = {key: value for key, value in payload.items() if key in allowed}
     if "device_access_mode" in changes and changes["device_access_mode"] not in {"any_authorized_device", "approved_devices_only"}:
         return failure("Invalid device access policy", status=422)
     target_role_id = str(changes.get("role_id") or existing.get("role_id") or "")
-    if "manager_id" in changes or "role_id" in changes:
+    if {"manager_id", "second_manager_id", "role_id"} & changes.keys():
         try:
-            changes["manager_id"] = _normalise_manager_id(
-                store, changes.get("manager_id", existing.get("manager_id")),
-                target_role_id=target_role_id, target_user_id=user_id,
-            )
+            for field in ("manager_id", "second_manager_id"):
+                prior = existing.get(field) if target_role_id == "user" else None
+                changes[field] = _normalise_manager_id(
+                    store, changes.get(field, prior), target_role_id=target_role_id, target_user_id=user_id,
+                )
+            if changes["second_manager_id"] and (not changes["manager_id"] or changes["second_manager_id"] == changes["manager_id"]):
+                raise ValueError("Assign a distinct primary manager before assigning a second manager")
         except ValueError as exc:
             return failure(str(exc), status=422, error="invalid_manager_assignment")
     if "incentive_rates" in changes:
@@ -1499,7 +1510,7 @@ def update_user(user_id: str):
         active_superadmins = store.count("users", {"role_id": "superadmin", "active": {"$ne": False}})
         if active_superadmins <= 1:
             return failure("At least one active Superadmin must remain", status=409, error="last_superadmin")
-    if ("manager_id" in changes or "role_id" in changes) and str(actor.get("role_id") or "") not in {"admin", "superadmin"}:
+    if ({"manager_id", "second_manager_id", "role_id"} & changes.keys()) and str(actor.get("role_id") or "") not in {"admin", "superadmin"}:
         return failure("Only administrators can manage the user hierarchy", status=403, error="hierarchy_management_forbidden")
     if user_id == actor.get("_id") and "role_id" in changes and changes["role_id"] != existing.get("role_id"):
         return failure("You cannot change your own role", status=403)
@@ -1545,6 +1556,10 @@ def update_user(user_id: str):
     for customer_id, assigned, action in assignment_updates:
         store.update_one("customers", {"_id": customer_id}, {"assigned_user_ids": assigned})
         audit(action, "customer", customer_id, {"actor_user_id": actor.get("_id"), "target_user_id": user_id})
+    if "second_manager_id" in changes and changes["second_manager_id"] != existing.get("second_manager_id"):
+        audit("user.second_manager_changed", "user", user_id, {
+            "old_manager_id": existing.get("second_manager_id"), "new_manager_id": changes["second_manager_id"],
+        })
     if "manager_id" in changes and changes.get("manager_id") != existing.get("manager_id"):
         audit("user.manager_changed", "user", user_id, {
             "actor_user_id": actor.get("_id"), "old_manager_id": existing.get("manager_id"),
@@ -1552,7 +1567,7 @@ def update_user(user_id: str):
         })
     if "incentive_rates" in changes:
         configured = changes.get("incentive_rates") or {}
-        existing_configs, _ = store.list("incentive_configurations", {"user_id": user_id}, limit=10_000)
+        existing_configs, _ = store.list("incentive_configurations", {"user_id": user_id, "commission_employee_id": None}, limit=10_000)
         for config in existing_configs:
             if str(config.get("category_id")) not in configured:
                 # Preserve the row for auditability and historical tracing.
@@ -1622,6 +1637,7 @@ def get_user_incentive_configuration(user_id: str):
         return failure("This account is not eligible for individual incentives", status=422, error="incentive_not_applicable")
     configurations, _ = store.list("incentive_configurations", {
         "$or": [{"user_id": user_id}, {"recipient_user_id": user_id}],
+        "commission_employee_id": None,
     }, limit=10_000, sort="updated_at", direction=-1)
     maximum_rules, _ = store.list("incentive_rules", {}, limit=100_000, sort="updated_at", direction=-1)
     maximum_rules = [row for row in maximum_rules if str(row.get("rule_kind") or "").strip().lower() in {"maximum", "max", "ceiling"}]
@@ -1773,7 +1789,7 @@ def update_user_incentive_configuration(user_id: str):
             "updated_by_user_id": (current_user() or {}).get("_id"),
             "updated_at": now,
         })
-    existing, _ = store.list("incentive_configurations", {"user_id": user_id}, limit=10_000)
+    existing, _ = store.list("incentive_configurations", {"user_id": user_id, "commission_employee_id": None}, limit=10_000)
     incoming_keys = {row["configuration_key"] for row in normalized}
     updated = []
     for row in normalized:
@@ -1795,6 +1811,252 @@ def update_user_incentive_configuration(user_id: str):
         "replace": bool(payload.get("replace")),
     })
     return success({"user_id": user_id, "configurations": updated}, "Individual incentive configuration saved")
+
+
+COMMISSION_SLOTS = {
+    "creator": ("creator", None),
+    "manager": ("manager_override", "manager_id"),
+    "second_manager": ("second_manager_override", "second_manager_id"),
+}
+COMMISSION_ROLES = {"user", "admin", *MANAGER_ROLE_IDS}
+
+
+def _commission_employee(user, roles):
+    role_id = str(user.get("role_id") or "")
+    return {
+        "id": user["_id"], "name": user.get("name") or role_id,
+        "role_id": role_id, "role": roles.get(role_id, role_id),
+    }
+
+
+def _commission_roles(store):
+    roles, _ = store.list("roles", {}, limit=100_000, sort="display_name", direction=1)
+    return {str(role["_id"]): str(role.get("display_name") or role["_id"]) for role in roles}
+
+
+def _commission_managers(store, employee, roles):
+    ids = dict.fromkeys(employee.get(field) for field in ("manager_id", "second_manager_id") if employee.get(field))
+    return [_commission_employee(manager, roles) for manager_id in ids
+            if (manager := store.find_one("users", {"_id": manager_id}))]
+
+
+@bp.get("/admin/commission-employees")
+@permission_required("incentives.manage")
+def commission_employees():
+    store = current_app.extensions["store"]
+    roles = _commission_roles(store)
+    page = request.args.get("page", 1, type=int)
+    if not 1 <= page <= 1_000_000:
+        return failure("Invalid employee directory page", status=422)
+    limit = 25
+    query = {"active": {"$ne": False}}
+    role = request.args.get("role", "").strip()
+    if role:
+        query["role_id"] = role
+    search = request.args.get("q", "").strip()[:120]
+    if "\x00" in search:
+        return failure("Invalid employee directory search", status=422)
+    if search:
+        pattern = {"$regex": re.escape(search), "$options": "i"}
+        query["$or"] = [{field: pattern} for field in ("name", "email", "role_id")]
+        query["$or"].append({"role_id": {"$in": [key for key, label in roles.items()
+                                                if search.casefold() in label.casefold()]}})
+    users, total = store.list("users", query, page=page, limit=limit, sort="_id", direction=1)
+    ids = [user["_id"] for user in users]
+    configs, _ = store.list("incentive_configurations", {
+        "user_id": {"$in": ids}, "allocation_type": "creator", "status": {"$in": ["ENABLED", "DISABLED"]},
+    }, limit=100_000)
+    configured = {row["user_id"] for row in configs}
+    return success({"items": [{
+        **_commission_employee(user, roles), "email": user.get("email"),
+        "managers": _commission_managers(store, user, roles),
+        "summary": ("Ineligible" if user.get("role_id") not in COMMISSION_ROLES else
+                    "Individual configuration" if user["_id"] in configured or any((user.get("incentive_rates") or {}).values()) else
+                    "Uses advanced rules"),
+    } for user in users], "page": page, "pages": max(1, (total + limit - 1) // limit),
+        "total": total, "roles": roles})
+
+
+def _commission_target(store, employee, slot):
+    allocation, field = COMMISSION_SLOTS[slot]
+    if field is None:
+        if employee.get("role_id") not in COMMISSION_ROLES:
+            return allocation, None, "This employee is ineligible for creator incentives."
+        return allocation, employee, None
+    manager_id = employee.get(field)
+    if not manager_id:
+        return allocation, None, "No manager is assigned for this position."
+    if manager_id == employee["_id"] or (slot == "second_manager" and manager_id == employee.get("manager_id")):
+        return allocation, None, "The saved manager assignment is invalid."
+    manager = valid_manager(store, manager_id)
+    return allocation, manager, None if manager else "The assigned manager is inactive or ineligible."
+
+
+COMMISSION_SEGMENTS = dict(zip(CLIENT_TYPES, ("Distributor", "Dealer", "Customer")))
+
+
+def _commission_category_key(employee, recipient, allocation, category, client):
+    key = _incentive_configuration_key(
+        recipient["_id"], allocation, "category", category_id=category, client_type=client, role=recipient["role_id"],
+    )
+    return f"{key}:{employee['_id']}" if allocation != "creator" else key
+
+
+def _commission_ceiling(store, recipient, allocation, category, client, explicit=None):
+    configured = _configuration_validation_maximum(
+        store, recipient=recipient, client_type=client, category_id=category,
+        customer_id=None, product_id=None, allocation_type=allocation,
+    )
+    return configured if configured is not None else explicit
+
+
+def _commission_applied(store, employee, recipient, allocation, category, client):
+    return resolve_incentive_configuration(
+        store, recipient=recipient, allocation_type=allocation, category_id=category,
+        client_type=client, strict=True, commission_employee_id=employee["_id"],
+        include_explicit_maximum=True,
+    )
+
+
+def _commission_categories(store, employee, recipient, allocation, client):
+    rows = []
+    for category in INCENTIVE_CATEGORIES:
+        saved = store.find_one("incentive_configurations", {
+            "configuration_key": _commission_category_key(employee, recipient, allocation, category, client),
+        }) or {}
+        issue = None
+        try:
+            effective = _commission_applied(store, employee, recipient, allocation, category, client)
+        except IncentiveConfigurationValidationError as exc:
+            effective = {"status": "INVALID", "rate": None, "source": "NONE"}
+            issue = str(exc)
+        status = saved.get("status")
+        explicit_maximum = effective.get("explicit_maximum_rate")
+        if explicit_maximum is None:
+            explicit_maximum = saved.get("maximum_rate")
+        rows.append({
+            "id": category, "saved_rate": saved.get("rate") if status == "ENABLED" else None,
+            "status": status if status in {"ENABLED", "DISABLED"} else "INHERIT", "has_setting": bool(saved),
+            "effective_status": effective["status"], "effective_rate": effective["rate"],
+            "source": effective["source"], "issue": issue,
+            "maximum": _commission_ceiling(
+                store, recipient, allocation, category, client,
+                explicit_maximum,
+            ),
+        })
+    return rows
+
+
+@bp.get("/admin/commission-employees/<employee_id>/settings")
+@permission_required("incentives.manage")
+def commission_employee_settings(employee_id):
+    store = current_app.extensions["store"]
+    employee = store.find_one("users", {"_id": employee_id, "active": {"$ne": False}})
+    if not employee:
+        return failure("Active employee not found", status=404)
+    roles = _commission_roles(store)
+    actor = current_user() or {}
+    client = request.args.get("client_type", CLIENT_TYPES[0])
+    if client not in COMMISSION_SEGMENTS:
+        return failure("Select a valid customer segment", status=422)
+    slots = {}
+    for slot in COMMISSION_SLOTS:
+        allocation, recipient, issue = _commission_target(store, employee, slot)
+        slots[slot] = {
+            "recipient": _commission_employee(recipient, roles) if recipient else None,
+            "issue": issue, "editable": bool(recipient and _can_configure_incentive(actor)
+                                             and actor.get("_id") not in {employee_id, recipient["_id"]}),
+            "categories": _commission_categories(store, employee, recipient, allocation, client) if recipient else [],
+        }
+    return success({"employee": {**_commission_employee(employee, roles), "email": employee.get("email"),
+                                 "designation": employee.get("designation") or roles.get(employee.get("role_id")),
+                                 "managers": _commission_managers(store, employee, roles)}, "slots": slots,
+                    "client_type": client, "segments": [{"id": key, "label": label} for key, label in COMMISSION_SEGMENTS.items()]})
+
+
+@bp.put("/admin/commission-employees/<employee_id>/settings")
+@permission_required("incentives.manage")
+@superadmin_required
+def update_commission_employee_settings(employee_id):
+    store = current_app.extensions["store"]
+    actor_id = (current_user() or {}).get("_id")
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return failure("Provide a commission position and category settings", status=422)
+    slot, changes = payload.get("slot"), payload.get("categories")
+    client = payload.get("client_type")
+    if not isinstance(client, str) or client not in COMMISSION_SEGMENTS:
+        return failure("Select a valid customer segment", status=422)
+    if (not isinstance(slot, str) or slot not in COMMISSION_SLOTS or not isinstance(changes, dict)
+            or not changes or changes.keys() - INCENTIVE_CATEGORIES.keys()):
+        return failure("Provide a valid commission position and category settings", status=422)
+
+    def save(tx):
+        actor = tx.find_one("users", {"_id": actor_id, "active": {"$ne": False}})
+        if not actor or not _can_configure_incentive(actor):
+            raise UserPolicyError("Only Superadmins can change employee commission settings", status=403)
+        employee = tx.find_one("users", {"_id": employee_id, "active": {"$ne": False}})
+        if not employee:
+            raise UserPolicyError("Active employee not found", status=404)
+        allocation, recipient, issue = _commission_target(tx, employee, slot)
+        if not recipient:
+            raise ValueError(issue)
+        if payload.get("recipient_id") != recipient["_id"]:
+            raise UserPolicyError("The recipient changed. Reopen the employee settings.", status=409)
+        if actor_id in {employee_id, recipient["_id"]}:
+            raise UserPolicyError("You cannot configure your own commission", status=403)
+        # A concurrent role or assignment update must conflict with this
+        # transaction, so the retry sees and validates the new identities.
+        now = utcnow()
+        tx.update_one("users", {"_id": actor_id}, {"last_user_management_at": now})
+        for user_id in {employee_id, recipient["_id"]}:
+            tx.update_one("users", {"_id": user_id}, {"last_incentive_configuration_at": now})
+        updates = []
+        for category, change in changes.items():
+            status = change.get("status") if isinstance(change, dict) else None
+            if not isinstance(status, str) or status not in {"INHERIT", "ENABLED", "DISABLED"}:
+                raise ValueError("Invalid commission configuration status")
+            rate = float(percentage(change.get("rate"))) if status == "ENABLED" else None
+            key = _commission_category_key(employee, recipient, allocation, category, client)
+            previous = tx.find_one("incentive_configurations", {"configuration_key": key})
+            legacy_ceiling = (previous or {}).get("maximum_rate")
+            maximum = _commission_ceiling(tx, recipient, allocation, category, client, legacy_ceiling)
+            if maximum is None:
+                try:
+                    applied = _commission_applied(tx, employee, recipient, allocation, category, client)
+                except IncentiveConfigurationValidationError:
+                    if rate is not None:
+                        raise
+                else:
+                    legacy_ceiling = maximum = applied.get("explicit_maximum_rate")
+            if rate is not None and maximum is not None and rate > maximum:
+                raise ValueError(f"{INCENTIVE_CATEGORIES[category]} exceeds the configured maximum of {maximum:g}%")
+            role = recipient["role_id"]
+            values = {
+                "configuration_key": key, "user_id": recipient["_id"], "recipient_user_id": recipient["_id"],
+                "allocation_type": allocation, "scope": "category", "category_id": category, "client_type": client,
+                "role": role, "recipient_role": role, "status": status, "rate": rate,
+                "commission_employee_id": employee_id if slot != "creator" else None,
+                "updated_by_user_id": actor_id, "employee_workspace": True,
+                **({"maximum_rate": legacy_ceiling} if legacy_ceiling is not None else {}),
+            }
+            existing = previous or tx.upsert_one("incentive_configurations", {"configuration_key": key}, values)
+            tx.update_one("incentive_configurations", {"_id": existing["_id"]}, values)
+            updates.append({"category": category, "status": status, "rate": rate,
+                            "previous_status": existing.get("status") if previous else None,
+                            "previous_rate": existing.get("rate") if previous else None})
+        audit_event(tx, actor, "incentive.employee_configuration_updated", "user", employee_id,
+                    {"slot": slot, "recipient_id": recipient["_id"], "client_type": client, "categories": updates})
+
+    try:
+        atomic(store, save)
+    except UserPolicyError:
+        raise
+    except PublicationError as exc:
+        return failure(str(exc), status=exc.status, error=exc.code)
+    except ValueError as exc:
+        return failure(str(exc), status=422, error="invalid_incentive_configuration")
+    return success({"saved": True}, "Employee commission settings saved")
 
 
 @bp.post("/admin/users/<user_id>/password")
@@ -1988,7 +2250,7 @@ def incentive_configurator():
         row for row in rules
         if str(row.get("rule_kind") or "").strip().lower() in {"maximum", "max", "ceiling"}
     ]
-    individual_rows, _ = store.list("incentive_configurations", {}, limit=100_000, sort="updated_at", direction=-1)
+    individual_rows, _ = store.list("incentive_configurations", {"commission_employee_id": None}, limit=100_000, sort="updated_at", direction=-1)
     individual_configurations = []
     all_users_by_id = {str(row.get("_id")): row for row in user_rows if row.get("_id")}
     for row in individual_rows:
